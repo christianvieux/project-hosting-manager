@@ -1,15 +1,18 @@
 [Unit]
 Description={{APP_NAME}}
-After=network.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
 User={{RUN_USER}}
-WorkingDirectory={{APP_DIR}}
-EnvironmentFile={{APP_ENV_FILE}}
+WorkingDirectory={{APP_DIR_SYSTEMD}}
+{{ENVIRONMENT_FILE_LINE}}
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart={{APP_START_COMMAND}}
 Restart=always
 RestartSec=3
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

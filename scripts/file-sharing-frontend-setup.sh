@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
+set -Eeuo pipefail
 
 echo "Setting up Node frontend..."
 
@@ -15,7 +15,11 @@ if ! command -v npm >/dev/null 2>&1; then
 fi
 
 echo "Installing dependencies..."
-npm install
+if [[ -f package-lock.json ]]; then
+  npm ci
+else
+  npm install
+fi
 
 echo "Building frontend..."
 npm run build

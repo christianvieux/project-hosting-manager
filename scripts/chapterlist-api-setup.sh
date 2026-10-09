@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
+set -Eeuo pipefail
 
 echo "Setting up Python environment..."
 
@@ -15,21 +15,22 @@ if ! dpkg -s python3-venv >/dev/null 2>&1; then
   sudo apt install -y python3-venv
 fi
 
-if [ ! -f "env/bin/activate" ]; then
+if [[ ! -x "env/bin/python" ]]; then
+  if [[ -e env ]]; then
+    backup_name="env.invalid.$(date +%Y%m%d%H%M%S)"
+    echo "Existing env directory is not a valid virtual environment; moving it to $backup_name"
+    mv env "$backup_name"
+  fi
   echo "Creating virtual environment..."
-  rm -rf env
   python3 -m venv env
 else
   echo "Valid virtual environment found. Skipping creation..."
 fi
 
-echo "Activating virtual environment..."
-source env/bin/activate
-
 echo "Upgrading pip..."
-pip install --upgrade pip
+env/bin/python -m pip install --upgrade pip
 
 echo "Installing dependencies..."
-pip install -r requirements.txt
+env/bin/python -m pip install -r requirements.txt
 
 echo "Python setup complete."
