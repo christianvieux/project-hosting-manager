@@ -3,6 +3,7 @@
 set -Eeuo pipefail
 
 NODE_MAJOR="${NODE_MAJOR:-24}"
+UV_VERSION="${UV_VERSION:-0.13.0}"
 APT_LOCK_TIMEOUT="${APT_LOCK_TIMEOUT:-300}"
 
 die() {
@@ -34,6 +35,8 @@ run_apt_get() {
 if [[ ! "$NODE_MAJOR" =~ ^[0-9]+$ ]]; then
   die "NODE_MAJOR must be a number (for example, NODE_MAJOR=24)."
 fi
+[[ "$UV_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  die "UV_VERSION must be a version number (for example, UV_VERSION=0.13.0)."
 [[ "$APT_LOCK_TIMEOUT" =~ ^[0-9]+$ ]] ||
   die "APT_LOCK_TIMEOUT must be a number of seconds"
 
@@ -84,6 +87,25 @@ fi
 command -v node >/dev/null 2>&1 || die "Node.js installation did not provide node"
 command -v npm >/dev/null 2>&1 || die "Node.js installation did not provide npm"
 
+installed_uv_version=""
+if command -v uv >/dev/null 2>&1; then
+  installed_uv_version="$(uv --version | awk '{print $2}')"
+fi
+
+if [[ "$installed_uv_version" != "$UV_VERSION" ]]; then
+  echo "Installing uv $UV_VERSION for application-specific Python runtimes..."
+  uv_installer="$(mktemp "${TMPDIR:-/tmp}/uv-installer.XXXXXX.sh")"
+  trap 'rm -f -- "${nodesource_setup:-}" "${uv_installer:-}"' EXIT
+  curl --fail --silent --show-error --location \
+    "https://astral.sh/uv/$UV_VERSION/install.sh" \
+    --output "$uv_installer"
+  run_privileged env UV_UNMANAGED_INSTALL=/usr/local/bin sh "$uv_installer"
+  rm -f -- "$uv_installer"
+  trap - EXIT
+fi
+
+command -v uv >/dev/null 2>&1 || die "uv installation did not provide uv"
+
 if [[ -d /run/systemd/system ]]; then
   run_privileged systemctl enable --now nginx.service
   if run_privileged systemctl list-unit-files certbot.timer --no-legend 2>/dev/null | grep -q '^certbot.timer'; then
@@ -99,5 +121,6 @@ npm -v
 git --version
 nginx -v
 certbot --version
+uv --version
 
 echo "Python: $(python3 --version)"

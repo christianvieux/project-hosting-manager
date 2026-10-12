@@ -115,6 +115,14 @@ requirement with `NODE_MAJOR=<version>`. See the
 Package installation waits up to five minutes when Ubuntu's automatic updater
 is already using `apt`; override that window with `APT_LOCK_TIMEOUT=<seconds>`.
 
+The chapter-list API is pinned upstream to Django 4.2 and therefore uses Python
+3.12 even when the host's default is newer (for example, Python 3.14 on Ubuntu
+26.04). The bootstrap installs a pinned `uv` binary, and the app setup uses it
+to obtain Python 3.12 and create the virtual environment. Override the runtime
+only after verifying the upstream dependency set with
+`CHAPTERLIST_PYTHON_VERSION=<major.minor>`; `UV_VERSION=<version>` controls the
+bootstrap's pinned `uv` release.
+
 The file-sharing API still targets `net9.0`, so its app-specific setup installs
 the .NET 9 SDK when necessary. Microsoft lists .NET 9 support ending November
 10, 2026. Moving it to .NET 10 LTS should be handled in that application's own
@@ -330,8 +338,9 @@ there rather than hidden in this deployment repository:
 - the two Vite frontends run `npm run dev`; production should build immutable
   assets and let Nginx serve them;
 - the chapter-list backend uses Django `runserver`, enables debug/all-origin
-  behavior, and contains a source-level secret key; move those settings to the
-  environment and use a production WSGI/ASGI server;
+  behavior, contains a source-level secret key, and remains pinned to the
+  unsupported Django 4.2 line; upgrade it to a supported Django release, move
+  those settings to the environment, and use a production WSGI/ASGI server;
 - the file-sharing API targets .NET 9, which reaches end of support on November
   10, 2026, and uses static AWS credential variables; migrate it to .NET 10 LTS
   and an EC2 IAM role/SDK default credential chain;
