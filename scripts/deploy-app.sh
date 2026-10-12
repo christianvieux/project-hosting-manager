@@ -197,6 +197,14 @@ run_privileged() {
   fi
 }
 
+prepare_privileged_access() {
+  ((EUID == 0)) && return 0
+  command -v sudo >/dev/null 2>&1 || die "sudo is required to install systemd services"
+  if ! sudo -n true 2>/dev/null; then
+    sudo -v
+  fi
+}
+
 deploy_config() {
   local config_file="$1"
   local setup_script generated_service target_service target_tmp
@@ -255,10 +263,7 @@ deploy_config() {
   target_service="/etc/systemd/system/$APP_NAME.service"
   target_tmp="${target_service}.portfolio-deploy.$$"
 
-  if ((EUID != 0)); then
-    command -v sudo >/dev/null 2>&1 || die "sudo is required to install systemd services"
-    sudo -v
-  fi
+  prepare_privileged_access
   command -v systemctl >/dev/null 2>&1 || die "systemctl is required on the deployment host"
 
   echo "Installing systemd service..."

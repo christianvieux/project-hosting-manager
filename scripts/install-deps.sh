@@ -18,6 +18,14 @@ run_privileged() {
   fi
 }
 
+prepare_privileged_access() {
+  ((EUID == 0)) && return 0
+  command -v sudo >/dev/null 2>&1 || die "sudo is required when not running as root"
+  if ! sudo -n true 2>/dev/null; then
+    sudo -v
+  fi
+}
+
 run_apt_get() {
   run_privileged env DEBIAN_FRONTEND=noninteractive \
     apt-get -o "DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT" "$@"
@@ -33,10 +41,7 @@ if ! command -v apt-get >/dev/null 2>&1; then
   die "This bootstrap supports only Debian/Ubuntu hosts with apt-get"
 fi
 
-if ((EUID != 0)); then
-  command -v sudo >/dev/null 2>&1 || die "sudo is required when not running as root"
-  sudo -v
-fi
+prepare_privileged_access
 
 echo "Updating package list..."
 echo "Package operations will wait up to $APT_LOCK_TIMEOUT seconds for Ubuntu's automatic updater."

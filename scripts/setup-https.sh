@@ -37,6 +37,14 @@ run_privileged() {
   fi
 }
 
+prepare_privileged_access() {
+  ((EUID == 0)) && return 0
+  command -v sudo >/dev/null 2>&1 || die "sudo is required to manage certificates and Nginx"
+  if ! sudo -n true 2>/dev/null; then
+    sudo -v
+  fi
+}
+
 MODE="install"
 USE_ALL=false
 EMAIL=""
@@ -114,10 +122,7 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl is required for automatic
 NGINX_BIN="$(command -v nginx)"
 SYSTEMCTL_BIN="$(command -v systemctl)"
 
-if ((EUID != 0)); then
-  command -v sudo >/dev/null 2>&1 || die "sudo is required to manage certificates and Nginx"
-  sudo -v
-fi
+prepare_privileged_access
 
 echo "Installing HTTP challenge routes..."
 bash "$SCRIPT_DIR/install-nginx-site.sh" "${SITE_NAMES[@]}"

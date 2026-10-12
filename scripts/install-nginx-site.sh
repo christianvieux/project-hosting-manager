@@ -46,6 +46,14 @@ run_privileged() {
   fi
 }
 
+prepare_privileged_access() {
+  ((EUID == 0)) && return 0
+  command -v sudo >/dev/null 2>&1 || die "sudo is required to install Nginx configuration"
+  if ! sudo -n true 2>/dev/null; then
+    sudo -v
+  fi
+}
+
 render_site() {
   local site_file="$1"
   local proxy_snippet_path="$2"
@@ -320,10 +328,7 @@ if [[ "$MODE" == "check" ]]; then
 fi
 
 [[ -n "$NGINX_BIN" ]] || die "nginx is required; run scripts/install-deps.sh first"
-if ((EUID != 0)); then
-  command -v sudo >/dev/null 2>&1 || die "sudo is required to install Nginx configuration"
-  sudo -v
-fi
+prepare_privileged_access
 
 for site_name in "${SITE_NAMES[@]}"; do
   config_file="$CONFIG_DIR/$site_name"
