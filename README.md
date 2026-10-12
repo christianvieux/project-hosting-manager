@@ -1,7 +1,7 @@
 # GA Portfolio Projects Deployment
 
 This repository deploys several portfolio applications to one Debian/Ubuntu
-server (such as an AWS EC2 Ubuntu instance):
+systemd server, such as an AWS EC2 Ubuntu instance:
 
 ```text
 browser -> DNS -> Nginx -> 127.0.0.1:<app port> -> systemd service -> app
@@ -10,6 +10,12 @@ browser -> DNS -> Nginx -> 127.0.0.1:<app port> -> systemd service -> app
 The deployment checkout may live under any normal Linux user or directory. No
 configuration contains `/home/ubuntu` or another machine-specific checkout
 path. Application repositories remain separate checkouts under `apps/`.
+
+This is an **EC2/VPS deployment**, not an Amazon ECS deployment. ECS runs
+containers from task definitions and normally terminates TLS at an Application
+Load Balancer. Supporting ECS cleanly would be a separate containerization and
+infrastructure project; these scripts intentionally manage Nginx and systemd on
+one persistent virtual machine.
 
 ## Current applications
 
@@ -37,10 +43,9 @@ bash scripts/install-nginx-site.sh --all
 ```
 
 `--all` is important for the first repair. It replaces every managed
-`/etc/nginx/conf.d/*.conf` symlink/file together, installs the shared snippet at
-`/etc/nginx/snippets/portfolio-proxy-common.conf`, tests the complete Nginx
-configuration, and reloads Nginx. If validation or reload fails, it restores
-the previous files.
+`/etc/nginx/conf.d/*.conf` symlink/file together, installs the managed proxy and
+TLS snippets, tests the complete Nginx configuration, and reloads Nginx. If
+validation or reload fails, it restores the previous files.
 
 This repairs both original failure modes:
 
@@ -49,12 +54,18 @@ This repairs both original failure modes:
 
 ## Fresh EC2 setup
 
-These scripts target a Debian/Ubuntu host with `apt`, Nginx, and systemd.
+These scripts target a Debian/Ubuntu host with `apt` and systemd. The bootstrap
+installs Git, Node.js/npm, build tools, Python, Nginx, Certbot, and the other
+host dependencies that a minimal instance may not contain.
 
 ### 1. Clone the deployment repository
 
+Git is the only bootstrap dependency needed before the repository exists:
+
 ```bash
-git clone <this-repository-url> GA_Portfolio_Projects_Setup
+sudo apt-get update
+sudo apt-get install -y git
+git clone https://github.com/christianvieux/GA_Portfolio_Projects_Setup.git
 cd GA_Portfolio_Projects_Setup
 ```
 
@@ -62,7 +73,14 @@ The checkout location and login username do not matter. Run deployment scripts
 as the normal login user, not by prefixing the entire command with `sudo`; the
 scripts elevate only the operations that write to `/etc` or control services.
 
-### 2. Add environment values
+### 2. Prepare DNS, networking, and environment values
+
+Before requesting HTTPS certificates:
+
+- attach an Elastic IP to the EC2 instance;
+- point every hostname in `config/*.conf` to that IP;
+- allow inbound TCP 80 and 443 in the EC2 security group;
+- restrict inbound SSH (22) to your own IP where practical.
 
 Review every file under `env/` before deploying. These files are copied into
 the application checkouts with mode `0600`.
@@ -72,20 +90,30 @@ historically tracked its `.env` inputs, so treat its Git history as sensitive.
 If real AWS, database, or session credentials have ever been pushed to a remote,
 rotate them before making that remote public.
 
-### 3. Install host dependencies
+### 3. Bootstrap the complete server
 
 ```bash
-bash scripts/install-deps.sh
+bash scripts/bootstrap-server.sh --email you@example.com
 ```
 
-The default is Node.js 22. Override it when needed:
+This runs the dependency install, non-destructive preflight, application
+deployment, Nginx installation, certificate issuance, HTTPS redirect setup,
+and automatic-renewal setup in order. It is safe to rerun: Git pulls are
+fast-forward-only, npm uses lockfiles when present, Certbot keeps certificates
+that are not near expiry, and Nginx changes are transactional.
+
+If DNS is not ready yet, deploy HTTP first and enable HTTPS later:
 
 ```bash
-NODE_MAJOR=24 bash scripts/install-deps.sh
+bash scripts/bootstrap-server.sh --skip-https
+bash scripts/setup-https.sh --email you@example.com --all
 ```
 
-Node 20 is end-of-life. Node 22 and 24 are supported LTS lines as of this
-update; see the [official Node.js release table](https://nodejs.org/en/about/previous-releases).
+The default is Node.js 24. Override it for a known application compatibility
+requirement with `NODE_MAJOR=<version>`. See the
+[official Node.js release table](https://nodejs.org/en/about/previous-releases).
+Package installation waits up to five minutes when Ubuntu's automatic updater
+is already using `apt`; override that window with `APT_LOCK_TIMEOUT=<seconds>`.
 
 The file-sharing API still targets `net9.0`, so its app-specific setup installs
 the .NET 9 SDK when necessary. Microsoft lists .NET 9 support ending November
@@ -93,7 +121,9 @@ the .NET 9 SDK when necessary. Microsoft lists .NET 9 support ending November
 repository rather than changing files under `apps/` here. See the
 [official .NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core).
 
-### 4. Run a non-destructive preflight
+### 4. Run individual operations when needed
+
+Run a non-destructive preflight:
 
 ```bash
 bash scripts/deploy-all.sh --check
@@ -103,18 +133,10 @@ This validates every app config, renders every systemd unit, renders every
 Nginx site, and runs a local `nginx -t`. It does not clone, pull, install app
 dependencies, modify `/etc`, or restart anything.
 
-### 5. Deploy everything
+Deploy everything, or deploy only one application/site:
 
 ```bash
 bash scripts/deploy-all.sh
-```
-
-That command deploys every application first and then installs every Nginx
-site. It stops on the first failure.
-
-To deploy only one application or one Nginx site:
-
-```bash
 bash scripts/deploy-app.sh famous-quotes-api.conf
 bash scripts/install-nginx-site.sh famous-quotes-api.conf
 ```
@@ -139,12 +161,26 @@ those conditions inside the relevant app checkout and rerun deployment.
 `scripts/install-nginx-site.sh`:
 
 1. loads hostname and port from the matching app config;
-2. renders the selected `nginx/sites-available/*.conf` template;
-3. locally checks the rendered Nginx syntax;
-4. copies the shared snippet and rendered sites into `/etc/nginx`;
-5. tests the complete installed configuration;
-6. reloads (or starts) Nginx;
-7. rolls back its installed files if testing or reload fails.
+2. detects whether that hostname already has a managed certificate;
+3. renders HTTP-only or HTTPS-plus-redirect Nginx configuration accordingly;
+4. always exposes the dedicated HTTP ACME challenge path;
+5. locally checks the rendered Nginx syntax;
+6. copies the shared snippets and rendered sites into `/etc/nginx`;
+7. tests the complete installed configuration;
+8. reloads (or starts) Nginx;
+9. rolls back its installed files if testing or reload fails.
+
+`scripts/setup-https.sh`:
+
+1. installs and locally verifies the ACME HTTP challenge route;
+2. obtains one Let's Encrypt certificate per configured hostname;
+3. rerenders successful sites with TLS and an HTTP-to-HTTPS redirect;
+4. installs an Nginx reload hook for renewed certificates;
+5. enables and verifies the Certbot systemd renewal timer.
+
+Certbot only writes certificate state under `/etc/letsencrypt`; it does not edit
+the managed Nginx files. A later application deploy therefore cannot silently
+erase HTTPS configuration.
 
 Installed sites are regular files, not symlinks into this repository. Moving or
 removing the checkout later therefore does not break a running Nginx instance.
@@ -261,14 +297,46 @@ Point the `projects` and `*.projects` DNS records at the EC2 public IP (ideally
 an Elastic IP), or point individual hostnames there. Nginx chooses the app from
 the hostname.
 
-Get all apps working over HTTP first. Then use either:
+This project uses [Let's Encrypt HTTP-01 validation](https://letsencrypt.org/docs/challenge-types/#http-01-challenge).
+Public DNS must reach this machine and port 80 must remain open; normal HTTP
+requests redirect to HTTPS, while `/.well-known/acme-challenge/` remains
+available for renewal. Certbot's packaged systemd timer checks regularly and
+only renews certificates that are near expiry, as described in the
+[Certbot renewal guide](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates).
 
-- Certbot on the EC2 host for Nginx-managed TLS; or
-- CloudFront plus an ACM certificate for an AWS-managed public TLS layer.
+Check certificate inventory and the renewal schedule with:
 
-If CloudFront is used, preserve the original `Host` header behavior required by
-these Nginx virtual hosts and avoid caching dynamic API responses unless that is
-intentional.
+```bash
+sudo certbot certificates
+systemctl list-timers certbot.timer
+sudo certbot renew --dry-run
+```
+
+Do not put CloudFront in front of this setup unless you intentionally redesign
+the TLS boundary. The alternative AWS-native design is an ACM certificate on a
+CloudFront distribution or Application Load Balancer; in that design AWS owns
+public-certificate renewal and the instance-level Certbot flow is unnecessary.
+
+## Known production-hardening work
+
+The host deployment and TLS lifecycle are automated, but several application
+repositories still contain development-oriented behavior that should be fixed
+there rather than hidden in this deployment repository:
+
+- production environment files are currently tracked in this repository's Git
+  history; rotate exposed secrets, remove those files from tracking, keep only
+  sanitized examples, and store live values on the instance or in a secret
+  manager;
+- the two Vite frontends run `npm run dev`; production should build immutable
+  assets and let Nginx serve them;
+- the chapter-list backend uses Django `runserver`, enables debug/all-origin
+  behavior, and contains a source-level secret key; move those settings to the
+  environment and use a production WSGI/ASGI server;
+- the file-sharing API targets .NET 9, which reaches end of support on November
+  10, 2026, and uses static AWS credential variables; migrate it to .NET 10 LTS
+  and an EC2 IAM role/SDK default credential chain;
+- one EC2 instance is a single point of failure. High availability would need
+  multiple instances/containers, externalized state, and a load balancer.
 
 ## Repository layout
 
@@ -277,7 +345,7 @@ apps/                    cloned application repositories (not edited here)
 config/                  app, service, hostname, and port definitions
 env/                     deployment environment inputs
 nginx/sites-available/   rendered site templates
-nginx/snippets/          shared reverse-proxy directives
+nginx/snippets/          shared reverse-proxy and TLS directives
 scripts/                 bootstrap, preflight, and deployment automation
 systemd/                 systemd unit template
 ```

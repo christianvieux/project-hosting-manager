@@ -2,24 +2,59 @@
 
 set -Eeuo pipefail
 
-NODE_MAJOR="${NODE_MAJOR:-22}"
+NODE_MAJOR="${NODE_MAJOR:-24}"
+APT_LOCK_TIMEOUT="${APT_LOCK_TIMEOUT:-300}"
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+run_privileged() {
+  if ((EUID == 0)); then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+run_apt_get() {
+  run_privileged env DEBIAN_FRONTEND=noninteractive \
+    apt-get -o "DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT" "$@"
+}
 
 if [[ ! "$NODE_MAJOR" =~ ^[0-9]+$ ]]; then
-  echo "NODE_MAJOR must be a number (for example, NODE_MAJOR=22)." >&2
-  exit 1
+  die "NODE_MAJOR must be a number (for example, NODE_MAJOR=24)."
 fi
+[[ "$APT_LOCK_TIMEOUT" =~ ^[0-9]+$ ]] ||
+  die "APT_LOCK_TIMEOUT must be a number of seconds"
 
 if ! command -v apt-get >/dev/null 2>&1; then
-  echo "This bootstrap script currently supports Debian/Ubuntu hosts with apt." >&2
-  echo "Install curl, git, nginx, Node.js, npm, Python 3, and python3-venv manually on this host." >&2
-  exit 1
+  die "This bootstrap supports only Debian/Ubuntu hosts with apt-get"
+fi
+
+if ((EUID != 0)); then
+  command -v sudo >/dev/null 2>&1 || die "sudo is required when not running as root"
+  sudo -v
 fi
 
 echo "Updating package list..."
-sudo apt-get update
+echo "Package operations will wait up to $APT_LOCK_TIMEOUT seconds for Ubuntu's automatic updater."
+run_apt_get update
 
-echo "Installing basic packages..."
-sudo apt-get install -y ca-certificates curl git nginx python3 python3-pip python3-venv software-properties-common
+echo "Installing host packages..."
+run_apt_get install -y \
+  build-essential \
+  ca-certificates \
+  certbot \
+  curl \
+  git \
+  gnupg \
+  nginx \
+  python3 \
+  python3-pip \
+  python3-venv \
+  software-properties-common
 
 installed_node_major=0
 if command -v node >/dev/null 2>&1; then
@@ -28,10 +63,29 @@ fi
 
 if ((installed_node_major < NODE_MAJOR)); then
   echo "Installing Node.js $NODE_MAJOR..."
-  curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | sudo -E bash -
-  sudo apt-get install -y nodejs
+  nodesource_setup="$(mktemp "${TMPDIR:-/tmp}/nodesource.XXXXXX.sh")"
+  trap 'rm -f -- "$nodesource_setup"' EXIT
+  curl --fail --silent --show-error --location \
+    "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" \
+    --output "$nodesource_setup"
+  run_privileged bash "$nodesource_setup"
+  run_apt_get install -y nodejs
+  rm -f -- "$nodesource_setup"
+  trap - EXIT
 else
   echo "Compatible Node.js already installed: $(node --version)"
+fi
+
+command -v node >/dev/null 2>&1 || die "Node.js installation did not provide node"
+command -v npm >/dev/null 2>&1 || die "Node.js installation did not provide npm"
+
+if [[ -d /run/systemd/system ]]; then
+  run_privileged systemctl enable --now nginx.service
+  if run_privileged systemctl list-unit-files certbot.timer --no-legend 2>/dev/null | grep -q '^certbot.timer'; then
+    run_privileged systemctl enable --now certbot.timer
+  else
+    die "The Certbot package did not provide certbot.timer; automatic renewal cannot be guaranteed"
+  fi
 fi
 
 echo "Installed versions:"
@@ -39,5 +93,6 @@ node -v
 npm -v
 git --version
 nginx -v
+certbot --version
 
 echo "Python: $(python3 --version)"
