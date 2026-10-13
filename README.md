@@ -124,8 +124,9 @@ only after verifying the upstream dependency set with
 bootstrap's pinned `uv` release.
 
 The file-sharing API still targets `net9.0`, so its app-specific setup installs
-the .NET 9 SDK when necessary. Microsoft lists .NET 9 support ending November
-10, 2026. Moving it to .NET 10 LTS should be handled in that application's own
+the .NET 9 SDK when necessary, publishes a Release build, and runs the stable
+published DLL under systemd. Microsoft lists .NET 9 support ending November 10,
+2026. Moving it to .NET 10 LTS should be handled in that application's own
 repository rather than changing files under `apps/` here. See the
 [official .NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core).
 
@@ -161,10 +162,13 @@ You may also pass several filenames to either script.
 4. runs the configured setup script, or `npm ci` for a lockfile-based Node app;
 5. renders a location-independent systemd unit;
 6. enables and restarts the service;
-7. prints service status automatically if startup fails.
+7. waits for the application to answer locally over HTTP and prints its status
+   and recent logs automatically if startup fails.
 
 It will not overwrite divergent Git history or a non-Git directory. Resolve
 those conditions inside the relevant app checkout and rerun deployment.
+The local readiness timeout defaults to 30 seconds and can be changed with
+`SERVICE_START_TIMEOUT=<seconds>` for an unusually slow application.
 
 `scripts/install-nginx-site.sh`:
 

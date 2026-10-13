@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 CONFIG_DIR="$ROOT_DIR/config"
 SERVICE_TEMPLATE_FILE="$ROOT_DIR/systemd/SERVICE_TEMPLATE.service"
+SERVICE_START_TIMEOUT="${SERVICE_START_TIMEOUT:-30}"
 
 usage() {
   cat <<'EOF'
@@ -25,6 +26,22 @@ EOF
 die() {
   echo "Error: $*" >&2
   exit 1
+}
+
+wait_for_service_http() {
+  local service_name="$1"
+  local port="$2"
+  local deadline=$((SECONDS + SERVICE_START_TIMEOUT))
+
+  echo "Waiting for $service_name to answer on 127.0.0.1:$port..."
+  while ((SECONDS < deadline)); do
+    if curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:$port/"; then
+      return 0
+    fi
+    sleep 1
+  done
+
+  return 1
 }
 
 resolve_config_file() {
@@ -279,12 +296,22 @@ deploy_config() {
     die "$APP_NAME was installed but did not start successfully"
   fi
 
+  if ! wait_for_service_http "$APP_NAME" "$APP_PORT"; then
+    echo "Service did not become HTTP-ready within $SERVICE_START_TIMEOUT seconds." >&2
+    run_privileged systemctl status "$APP_NAME.service" --no-pager --lines=30 || true
+    run_privileged journalctl -u "$APP_NAME.service" --no-pager -n 50 || true
+    die "$APP_NAME started but is not reachable on 127.0.0.1:$APP_PORT"
+  fi
+
   echo "$APP_NAME deployed successfully."
 }
 
 MODE="deploy"
 USE_ALL=false
 declare -a CONFIG_INPUTS=()
+
+[[ "$SERVICE_START_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
+  die "SERVICE_START_TIMEOUT must be a positive number of seconds"
 
 while (($#)); do
   case "$1" in
@@ -310,6 +337,10 @@ fi
 
 if [[ "$MODE" == "deploy" && EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
   die "Run this script as your normal login user, not with sudo; it elevates only systemd operations"
+fi
+
+if [[ "$MODE" == "deploy" ]]; then
+  command -v curl >/dev/null 2>&1 || die "curl is required to verify application readiness"
 fi
 
 declare -a CONFIG_FILES=()

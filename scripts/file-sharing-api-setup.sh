@@ -65,4 +65,10 @@ fi
 echo "Restoring project dependencies..."
 dotnet restore
 
+echo "Publishing release build..."
+dotnet publish \
+  --configuration Release \
+  --no-restore \
+  --output publish
+
 echo ".NET setup complete."
