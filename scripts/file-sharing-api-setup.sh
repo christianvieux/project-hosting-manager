@@ -63,10 +63,10 @@ else
 fi
 
 echo "Restoring project dependencies..."
-dotnet restore
+dotnet restore file-sharing-api.csproj
 
 echo "Publishing release build..."
-dotnet publish \
+dotnet publish file-sharing-api.csproj \
   --configuration Release \
   --no-restore \
   --output publish
