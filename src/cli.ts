@@ -11,7 +11,7 @@ function describe(status: LocalStatus): string {
 
 async function main([command, id, ...extra]: string[]): Promise<void> {
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: npm run prm -- <build|start|status|stop|run> <project-id>');
+    throw new Error('Usage: npm run phm -- <build|start|status|stop|run> <project-id>');
   }
   const project = (await loadProjects()).find((candidate) => candidate.id === id);
   if (!project) throw new Error(`Unknown project ${JSON.stringify(id)}.`);

@@ -34,7 +34,7 @@ const project: ProjectConfig = {
 };
 
 async function temporaryRegistry(t: TestContext): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), 'prm-projects-'));
+  const directory = await mkdtemp(join(tmpdir(), 'phm-projects-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }

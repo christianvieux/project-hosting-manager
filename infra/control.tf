@@ -1,0 +1,254 @@
+resource "aws_dynamodb_table" "lease" {
+  name         = "${local.name}-lease"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+}
+
+locals {
+  functions = toset(["control", "sweep", "proxy"])
+  lease_key = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
+  proxy_arn = "arn:aws:lambda:us-east-1:${var.account_id}:function:${local.name}-proxy"
+  proxy_eni_actions = [
+    "ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
+    "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"
+  ]
+}
+
+resource "aws_cloudwatch_log_group" "function" {
+  for_each          = local.functions
+  name              = "/aws/lambda/${local.name}-${each.key}"
+  retention_in_days = 7
+}
+
+resource "aws_iam_role" "function" {
+  for_each             = local.functions
+  name                 = "${local.name}-${each.key}"
+  path                 = "/phm/"
+  permissions_boundary = var.runtime_boundary_arn
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" }
+  }] })
+}
+
+resource "aws_iam_role_policy" "function" {
+  for_each = local.functions
+  role     = aws_iam_role.function[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.function[each.key].arn}:*" },
+      { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = aws_dynamodb_table.lease.arn, Condition = local.lease_key },
+      ], [
+      for statement in [
+        { Effect = "Allow", Action = local.proxy_eni_actions, Resource = "*" },
+        { Effect = "Deny", Action = local.proxy_eni_actions, Resource = "*", Condition = { ArnEquals = {
+          "lambda:SourceFunctionArn" = local.proxy_arn
+        } } },
+      ] : statement if each.key == "proxy"
+      ], [
+      for statement in [
+        { Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" },
+        { Effect = "Allow", Action = each.key == "control" ? ["ec2:StartInstances", "ec2:StopInstances"] : ["ec2:StopInstances"], Resource = aws_instance.host.arn },
+      ] : statement if each.key != "proxy"
+      ], [
+      for statement in [
+        { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = local.proxy_arn },
+      ] : statement if each.key == "sweep"
+    ])
+  })
+}
+
+resource "aws_lambda_function" "phm" {
+  for_each         = local.functions
+  function_name    = "${local.name}-${each.key}"
+  role             = aws_iam_role.function[each.key].arn
+  handler          = "handler.${each.key}"
+  runtime          = "nodejs24.x"
+  filename         = local.lambda_zip
+  source_code_hash = filebase64sha256(local.lambda_zip)
+  timeout          = 15
+  memory_size      = 256
+  # The ten-execution regional quota can only be used as a shared pool.
+  reserved_concurrent_executions = -1
+  environment {
+    variables = merge({ TABLE = aws_dynamodb_table.lease.name, PROJECT_HOST = local.host },
+      each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
+      each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
+    each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {})
+  }
+  dynamic "vpc_config" {
+    for_each = each.key == "proxy" ? [1] : []
+    content {
+      subnet_ids         = [aws_subnet.proxy.id]
+      security_group_ids = [aws_security_group.proxy.id]
+    }
+  }
+  depends_on = [aws_iam_role_policy.function, aws_vpc_endpoint.dynamodb]
+}
+
+resource "aws_iam_role" "schedule" {
+  name                 = "${local.name}-schedule"
+  path                 = "/phm/"
+  permissions_boundary = var.runtime_boundary_arn
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "scheduler.amazonaws.com" },
+    Condition = { StringEquals = { "aws:SourceAccount" = var.account_id }, ArnEquals = {
+      "aws:SourceArn" = "arn:aws:scheduler:us-east-1:${var.account_id}:schedule-group/${local.name}"
+    } }
+  }] })
+}
+
+resource "aws_iam_role_policy" "schedule" {
+  role = aws_iam_role.schedule.id
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
+    { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.phm["sweep"].arn },
+  ] })
+}
+
+resource "aws_scheduler_schedule_group" "phm" {
+  name = local.name
+}
+
+resource "aws_lambda_function_event_invoke_config" "sweep" {
+  function_name                = aws_lambda_function.phm["sweep"].function_name
+  maximum_event_age_in_seconds = 60
+  maximum_retry_attempts       = 0
+}
+
+resource "aws_lambda_function_event_invoke_config" "proxy" {
+  function_name                = aws_lambda_function.phm["proxy"].function_name
+  maximum_event_age_in_seconds = 60
+  maximum_retry_attempts       = 0
+}
+
+resource "aws_scheduler_schedule" "sweep" {
+  name                = "${local.name}-sweep"
+  group_name          = aws_scheduler_schedule_group.phm.name
+  schedule_expression = "rate(1 minute)"
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = aws_lambda_function.phm["sweep"].arn
+    role_arn = aws_iam_role.schedule.arn
+    input    = "{}"
+    retry_policy {
+      maximum_event_age_in_seconds = 60
+      maximum_retry_attempts       = 0
+    }
+  }
+  depends_on = [aws_iam_role_policy.schedule, aws_lambda_function_event_invoke_config.sweep]
+}
+
+resource "aws_apigatewayv2_api" "phm" {
+  name                         = local.name
+  protocol_type                = "HTTP"
+  disable_execute_api_endpoint = true
+}
+
+resource "aws_apigatewayv2_stage" "phm" {
+  api_id      = aws_apigatewayv2_api.phm.id
+  name        = "$default"
+  auto_deploy = true
+  default_route_settings {
+    throttling_burst_limit = 2
+    throttling_rate_limit  = 1
+  }
+  dynamic "route_settings" {
+    for_each = { for key, integration in local.routes : key => startswith(key, "POST /__phm/")
+    if startswith(key, "POST /__phm/") || startswith(key, "ANY /app") }
+    content {
+      route_key              = route_settings.key
+      throttling_burst_limit = route_settings.value ? 1 : 4
+      throttling_rate_limit  = route_settings.value ? 0.1 : 2
+    }
+  }
+  depends_on = [aws_apigatewayv2_route.phm]
+}
+
+resource "aws_apigatewayv2_integration" "phm" {
+  for_each               = toset(["control", "proxy"])
+  api_id                 = aws_apigatewayv2_api.phm.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.phm[each.key].invoke_arn
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 16000
+}
+
+locals {
+  routes = {
+    "GET /"             = "control"
+    "POST /__phm/start" = "control"
+    "POST /__phm/stop"  = "control"
+    "GET /__phm/status" = "proxy"
+    "ANY /app"          = "proxy"
+    "ANY /app/{proxy+}" = "proxy"
+  }
+}
+
+resource "aws_apigatewayv2_route" "phm" {
+  for_each  = local.routes
+  api_id    = aws_apigatewayv2_api.phm.id
+  route_key = each.key
+  target    = "integrations/${aws_apigatewayv2_integration.phm[each.value].id}"
+}
+
+resource "aws_lambda_permission" "gateway" {
+  for_each      = toset(["control", "proxy"])
+  statement_id  = "InvokeFromPhmApi"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.phm[each.key].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.phm.execution_arn}/*/*/*"
+}
+
+resource "aws_acm_certificate" "phm" {
+  domain_name       = local.host
+  validation_method = "DNS"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_apigatewayv2_domain_name" "phm" {
+  domain_name = local.host
+  domain_name_configuration {
+    certificate_arn = aws_acm_certificate.phm.arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+}
+
+resource "aws_apigatewayv2_api_mapping" "phm" {
+  api_id      = aws_apigatewayv2_api.phm.id
+  domain_name = aws_apigatewayv2_domain_name.phm.id
+  stage       = aws_apigatewayv2_stage.phm.id
+}
+
+output "certificate_dns_records" {
+  value = aws_acm_certificate.phm.domain_validation_options
+}
+
+output "certificate_arn" {
+  value = aws_acm_certificate.phm.arn
+}
+
+output "gateway_dns_target" {
+  value = aws_apigatewayv2_domain_name.phm.domain_name_configuration[0].target_domain_name
+}
+
+output "api_id" {
+  value = aws_apigatewayv2_api.phm.id
+}
+
+output "prototype_url" {
+  value = "https://${local.host}/"
+}
+
+output "instance_id" {
+  value = aws_instance.host.id
+}

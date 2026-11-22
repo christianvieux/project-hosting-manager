@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TagPhmHttpApiAtCreation",
+      "Effect": "Allow",
+      "Action": "apigateway:POST",
+      "Resource": "arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fv2%2Fapis%2F*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "PHM",
+          "aws:RequestTag/Environment": "prototype"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["Project", "Environment"]
+        }
+      }
+    }
+  ]
+}

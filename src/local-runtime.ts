@@ -23,9 +23,9 @@ export type SupervisedContainer = {
 type Probe = (service: ServiceConfig, signal?: AbortSignal) => Promise<Readiness>;
 
 const loopback = '127.0.0.1';
-const launchLabel = 'io.prm.launch';
-const supervisorLabel = 'io.prm.supervisor';
-const attemptLabel = 'io.prm.start-attempt';
+const launchLabel = 'io.phm.launch';
+const supervisorLabel = 'io.phm.supervisor';
+const attemptLabel = 'io.phm.start-attempt';
 const cleanupAttempts = 10;
 const cleanupDelayMs = 500;
 const cleanupTimeoutMs = 25_000;
@@ -33,19 +33,19 @@ const cleanupTimeoutMs = 25_000;
 function targetFor(project: ProjectConfig) {
   const [service] = project.services;
   if (project.services.length !== 1 || service.runtime !== 'nodejs24' || service.volumes.length) {
-    throw new Error('Local PRM requires one Node.js 24 service without persistent volumes.');
+    throw new Error('Local PHM requires one Node.js 24 service without persistent volumes.');
   }
   const { id, repository, port, startup } = service;
   const environment = Object.entries(service.environment).sort(([first], [second]) => first.localeCompare(second));
-  const ownership = { 'io.prm.managed': 'local', 'io.prm.project': project.id, 'io.prm.service': id };
+  const ownership = { 'io.phm.managed': 'local', 'io.phm.project': project.id, 'io.phm.service': id };
   const source = {
     'org.opencontainers.image.revision': repository.commit,
     'org.opencontainers.image.source': repository.url,
   };
   const launch = createHash('sha256').update(JSON.stringify([repository, port, startup, environment])).digest('hex');
   return {
-    name: `prm-${project.id}.${id}`,
-    tag: `prm/${project.id}/${id}:${repository.commit}`,
+    name: `phm-${project.id}.${id}`,
+    tag: `phm/${project.id}/${id}:${repository.commit}`,
     ownership,
     source,
     launch,
@@ -118,7 +118,7 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
   async function managedContainer(target: Target, signal?: AbortSignal): Promise<Container | undefined> {
     const container = await inspect(docker, 'container', target.name, signal);
     if (container && !hasLabels(container, target.ownership)) {
-      throw new Error(`Container name ${target.name} is occupied by a resource that PRM does not own.`);
+      throw new Error(`Container name ${target.name} is occupied by a resource that PHM does not own.`);
     }
     return container;
   }
@@ -126,7 +126,7 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
   async function managedImage(target: Target, signal?: AbortSignal): Promise<Image | undefined> {
     const image = await inspect(docker, 'image', target.tag, signal);
     if (image && !hasLabels(image, target.ownership)) {
-      throw new Error(`Image tag ${target.tag} is occupied by a resource that PRM does not own.`);
+      throw new Error(`Image tag ${target.tag} is occupied by a resource that PHM does not own.`);
     }
     return image;
   }
@@ -213,7 +213,7 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
         const image = await managedImage(target, signal);
         signal?.throwIfAborted();
         if (!image || !hasLabels(image, target.source)) {
-          throw new Error(`Image ${target.tag} is missing or stale. Run prm build ${project.id} first.`);
+          throw new Error(`Image ${target.tag} is missing or stale. Run phm build ${project.id} first.`);
         }
         const { port, startup } = target.service;
         const labels: Labels = {

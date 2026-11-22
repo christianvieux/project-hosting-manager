@@ -3,5 +3,15 @@ node_modules/
 .env.*
 !.env.example
 coverage/
-/.aws/
+.aws/
+/.phm/
 /.prm/
+activation-token
+activation-token.*
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.tfbackend
+/infra/*.rendered.json

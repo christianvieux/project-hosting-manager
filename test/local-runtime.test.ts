@@ -14,11 +14,11 @@ const healthy: Readiness = { ready: true, detail: 'HTTP 200' };
 const unhealthy: Readiness = { ready: false, detail: 'HTTP 503, expected 200' };
 const containerId = 'owned-container-id';
 const imageId = 'owned-image-id';
-const name = 'prm-company-website.web';
+const name = 'phm-company-website.web';
 const owner = {
-  'io.prm.managed': 'local',
-  'io.prm.project': 'company-website',
-  'io.prm.service': 'web',
+  'io.phm.managed': 'local',
+  'io.phm.project': 'company-website',
+  'io.phm.service': 'web',
 };
 const source = {
   'org.opencontainers.image.revision': project.services[0].repository.commit,
@@ -74,7 +74,7 @@ function fakeDocker() {
         if (fake.createError) throw fake.createError;
         if (fake.createConflict) {
           fake.state = 'running';
-          throw dockerError('Conflict. The container name "/prm-company-website.web" is already in use');
+          throw dockerError('Conflict. The container name "/phm-company-website.web" is already in use');
         }
         return fake.id;
       case 'container start':
@@ -129,7 +129,7 @@ test('starts a labeled container from an existing image and reuses it on repeate
   }
   assert.deepEqual(create.slice(-2), [imageId, 'server.js']);
   assert.ok(create.includes('NODE_ENV=production'));
-  assert.equal(fake.labels?.['io.prm.project'], 'company-website');
+  assert.equal(fake.labels?.['io.phm.project'], 'company-website');
 });
 
 test('reports HTTP readiness independently of container state', async () => {
@@ -180,7 +180,7 @@ test('removes an already exited container without sending a stop signal', async 
 test('reports a missing image before creating a container', async () => {
   const { docker, fake, count } = fakeDocker();
   fake.imageLabels = undefined;
-  await assert.rejects(createLocalRuntime(docker).start(project), /Run prm build company-website first/);
+  await assert.rejects(createLocalRuntime(docker).start(project), /Run phm build company-website first/);
   assert.equal(count('create'), 0);
 });
 
@@ -188,12 +188,12 @@ test('leaves an unrelated container or image with the same name alone', async ()
   const { docker, fake, count } = fakeDocker();
   const runtime = createLocalRuntime(docker);
   fake.labels = {};
-  await assert.rejects(runtime.stop(project), /PRM does not own/);
-  await assert.rejects(runtime.start(project), /PRM does not own/);
+  await assert.rejects(runtime.stop(project), /PHM does not own/);
+  await assert.rejects(runtime.start(project), /PHM does not own/);
   fake.labels = undefined;
   fake.imageLabels = {};
-  await assert.rejects(runtime.build(project), /PRM does not own/);
-  await assert.rejects(runtime.start(project), /PRM does not own/);
+  await assert.rejects(runtime.build(project), /PHM does not own/);
+  await assert.rejects(runtime.start(project), /PHM does not own/);
   assert.equal(count('stop') + count('rm') + count('create'), 0);
 });
 
@@ -327,7 +327,7 @@ test('reconciles late creation after timeout using the original attempt label', 
       // Another session is visible on the first lookup. The late creation appears on the second.
       fake.id = checks === 1 ? 'newer-container-id' : containerId;
       fake.labels = checks === 1
-        ? { ...owner, 'io.prm.start-attempt': 'newer', 'io.prm.supervisor': 'newer' }
+        ? { ...owner, 'io.phm.start-attempt': 'newer', 'io.phm.supervisor': 'newer' }
         : original;
     };
   };
@@ -432,10 +432,10 @@ test('reports an unresolved creation after bounded checks without touching a dif
   fake.createError = new DockerTimeoutError('container create', 10);
   fake.onCreate = () => {
     fake.id = 'replacement-id';
-    fake.labels = { ...owner, 'io.prm.start-attempt': 'replacement', 'io.prm.supervisor': 'replacement' };
+    fake.labels = { ...owner, 'io.phm.start-attempt': 'replacement', 'io.phm.supervisor': 'replacement' };
   };
   await assert.rejects(runtime.startSupervised(project, new AbortController().signal),
-    /Docker may still create prm-company-website\.web \(io\.prm\.start-attempt=.*\).*No matching container/);
+    /Docker may still create phm-company-website\.web \(io\.phm\.start-attempt=.*\).*No matching container/);
   assert.equal(count('stop') + count('rm'), 0);
   assert.equal(fake.id, 'replacement-id');
 });

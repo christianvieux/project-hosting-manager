@@ -1,0 +1,15 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadPhmFunctionVersions",
+      "Effect": "Allow",
+      "Action": "lambda:ListVersionsByFunction",
+      "Resource": [
+        "arn:aws:lambda:us-east-1:{{ACCOUNT_ID}}:function:phm-prototype-control",
+        "arn:aws:lambda:us-east-1:{{ACCOUNT_ID}}:function:phm-prototype-proxy",
+        "arn:aws:lambda:us-east-1:{{ACCOUNT_ID}}:function:phm-prototype-sweep"
+      ]
+    }
+  ]
+}

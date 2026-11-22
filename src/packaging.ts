@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runCommand } from './command.ts';
 import type { ServiceConfig } from './config.ts';
 
-const workspace = fileURLToPath(new URL('../.prm/', import.meta.url));
+const workspace = fileURLToPath(new URL('../.phm/', import.meta.url));
 const packaging = fileURLToPath(new URL('../packaging/', import.meta.url));
 
 async function readBuildFiles(directory: string): Promise<string[]> {

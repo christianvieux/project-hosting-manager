@@ -33,7 +33,7 @@ export async function connectLocalDocker(): Promise<DockerCommand> {
     throw new Error(`Docker is unavailable. Install the Docker CLI and select a local context. ${error}`);
   });
   if (!host.startsWith('unix:///') && !host.startsWith('npipe:////./pipe/')) {
-    throw new Error('Local PRM requires a Docker context backed by a local socket.');
+    throw new Error('Local PHM requires a Docker context backed by a local socket.');
   }
 
   const env: NodeJS.ProcessEnv = { ...process.env, DOCKER_HOST: host };
@@ -43,7 +43,7 @@ export async function connectLocalDocker(): Promise<DockerCommand> {
     throw new Error(`Docker is unavailable. Check that the daemon is running and accessible. ${error}`);
   });
   if (!(Number.parseInt(version, 10) >= 28)) {
-    throw new Error('Local PRM requires Docker Engine 28 or later for loopback-only port publishing.');
+    throw new Error('Local PHM requires Docker Engine 28 or later for loopback-only port publishing.');
   }
   return docker;
 }

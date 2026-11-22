@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHM Demo</title>
+<main>
+  <h1>PHM Demo</h1>
+  <p><a href="/app">Open the demo</a></p>
+  <form>
+    <label>Activation token <input id="token" type="password" autocomplete="off" required></label>
+    <button value="start">Start</button>
+    <button value="stop">Stop</button>
+  </form>
+  <p role="status" id="status">Checking status…</p>
+</main>
+<script>
+  const status = document.querySelector('#status');
+  let timer;
+  let inFlight;
+  let posting = false;
+  let watchUntil = Date.now() + 360000;
+  const stopTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  function schedule() {
+    if (timer !== undefined || inFlight || posting || document.hidden
+        || Date.now() + 10000 > watchUntil) return;
+    timer = setTimeout(() => {
+      if (Date.now() <= watchUntil) refresh();
+      else stopTimer();
+    }, 10000);
+  }
+  async function report(response) {
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 429) {
+      status.textContent = result.code === 'DAILY_START_LIMIT'
+        ? 'Daily startup limit reached. Try again after midnight UTC.'
+        : 'Too many requests. Wait before trying again.';
+      return;
+    }
+    const message = {
+      accepted: 'Start accepted. Waiting for the application health check.',
+      starting: 'Starting. Waiting for the application health check.',
+      stopping: 'Stopping. Waiting for EC2 to shut down.',
+      unavailable: 'The application stopped responding.',
+      busy: 'A session is already active or shutting down.',
+    };
+    status.textContent = message[result.state] ?? result.state ?? result.error ?? 'Status temporarily unavailable';
+    return result.state;
+  }
+  function refresh() {
+    stopTimer();
+    if (posting || document.hidden || inFlight) return;
+    inFlight = (async () => {
+      try {
+        const response = await fetch('/__phm/status', { signal: AbortSignal.timeout(10000) });
+        if (posting) return;
+        const state = await report(response);
+        if (response.ok && (state === 'ready' || state === 'offline')) watchUntil = 0;
+      } catch {
+        if (!posting) status.textContent = 'Status temporarily unavailable';
+      }
+    })().finally(() => {
+      inFlight = undefined;
+      schedule();
+    });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopTimer();
+    else if (watchUntil) refresh();
+  });
+  document.querySelector('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const action = event.submitter?.value;
+    if (posting || (action !== 'start' && action !== 'stop')) return;
+    const input = document.querySelector('#token');
+    const token = input.value;
+    input.value = '';
+    posting = true;
+    stopTimer();
+    try {
+      await inFlight;
+      const response = await fetch('/__phm/' + action, {
+        method: 'POST', headers: { 'X-PHM-Activation': token },
+      });
+      await report(response);
+      if (response.ok || response.status === 409 || response.status >= 500) watchUntil = Date.now() + 360000;
+    } catch {
+      status.textContent = 'Request outcome unknown. Checking status before retrying.';
+      watchUntil = Date.now() + 360000;
+    }
+    finally {
+      posting = false;
+      schedule();
+    }
+  });
+  refresh();
+</script>
+</html>

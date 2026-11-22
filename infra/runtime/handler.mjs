@@ -1,0 +1,152 @@
+import { readFileSync } from 'node:fs';
+import { DynamoDBClient, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb';
+import { EC2Client, DescribeInstancesCommand, StartInstancesCommand, StopInstancesCommand } from '@aws-sdk/client-ec2';
+import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import { createController, isLive, recordReadyOrActivity } from './lease.mjs';
+import { authorized, forward, json } from './routing.mjs';
+
+const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION } = process.env;
+const ddb = new DynamoDBClient({ maxAttempts: 1 });
+const ec2 = new EC2Client({ maxAttempts: 1 });
+const lambda = new LambdaClient({ maxAttempts: 1 });
+const send = (client, command) => client.send(command, { abortSignal: AbortSignal.timeout(3500) });
+const audit = (entry) => console.info(JSON.stringify(entry));
+const reportError = (event, error) => {
+  const name = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(error?.name ?? '') ? error.name : 'UnknownError';
+  console.error(JSON.stringify({ event, error: name }));
+};
+const key = { pk: { S: 'host' } };
+const store = {
+  async read() {
+    const result = await send(ddb, new GetItemCommand({ TableName: TABLE, Key: key, ConsistentRead: true }));
+    return result.Item ? JSON.parse(result.Item.lease.S) : undefined;
+  },
+  async replace(previous, next) {
+    try {
+      await send(ddb, new PutItemCommand({
+        TableName: TABLE,
+        Item: { ...key, version: { S: next.version }, lease: { S: JSON.stringify(next) } },
+        ...(previous ? {
+          ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' },
+          ExpressionAttributeValues: { ':v': { S: previous.version } },
+        } : { ConditionExpression: 'attribute_not_exists(pk)' }),
+      }));
+      return true;
+    } catch (error) {
+      if (error.name === 'ConditionalCheckFailedException') return false;
+      throw error;
+    }
+  },
+};
+const compute = {
+  async state() {
+    const result = await send(ec2, new DescribeInstancesCommand({ InstanceIds: [INSTANCE] }));
+    return result.Reservations?.[0]?.Instances?.[0]?.State?.Name ?? 'unknown';
+  },
+  async start() {
+    await send(ec2, new StartInstancesCommand({ InstanceIds: [INSTANCE] }));
+  },
+  async stop() {
+    await send(ec2, new StopInstancesCommand({ InstanceIds: [INSTANCE] }));
+  },
+};
+const controller = createController(store, compute, Date.now, audit);
+
+export async function control(event) {
+  if (event.requestContext.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
+  if (event.requestContext.http.method === 'GET' && event.rawPath === '/') {
+    return {
+      statusCode: 200, body: readFileSync(new URL('./launcher.html', import.meta.url), 'utf8'),
+      headers: {
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+      },
+    };
+  }
+  if (!authorized(event, PROJECT_HOST, ACTIVATE_HASH)) return json(403, { code: 'ACTIVATION_DENIED', error: 'activation denied' });
+  try {
+    if (event.rawPath === '/__phm/stop') {
+      await controller.shutdown();
+      return json(202, { state: 'stopping' });
+    }
+    if (event.rawPath === '/__phm/start') {
+      const result = await controller.activate();
+      if (result === 'daily limit') {
+        return json(429, { code: 'DAILY_START_LIMIT', error: 'Daily startup limit reached. Try again after midnight UTC.' });
+      }
+      return json(result === 'accepted' ? 202 : 409, { state: result });
+    }
+    return json(404, { error: 'not found' });
+  } catch (error) {
+    reportError('control_failed', error);
+    return json(503, { code: 'STATE_UNCERTAIN', error: 'state uncertain; check status before retrying' });
+  }
+}
+
+export async function sweep() {
+  try {
+    await controller.sweep(async (version) => {
+      await send(lambda, new InvokeCommand({
+        FunctionName: PROXY_FUNCTION,
+        InvocationType: 'Event',
+        Payload: Buffer.from(JSON.stringify({ readinessVersion: version })),
+      }));
+    });
+  } catch (error) {
+    reportError('sweep_failed', error);
+    throw error;
+  }
+}
+
+const waiting = (lease) => !isLive(lease, Date.now())
+  ? lease?.phase === 'stopping' ? 'stopping' : 'offline'
+  : lease.lastActivity === undefined ? 'starting' : 'unavailable';
+
+export async function proxy(event) {
+  // API Gateway always supplies a requestContext. Its HTTP body is never an internal event.
+  const scheduled = !event.requestContext && typeof event.readinessVersion === 'string';
+  if (!scheduled && event.requestContext?.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
+  const status = !scheduled && event.rawPath === '/__phm/status' && event.requestContext.http.method === 'GET';
+  try {
+    const lease = await store.read();
+    if (scheduled && (!isLive(lease, Date.now()) || lease.version !== event.readinessVersion
+        || lease.lastActivity !== undefined)) return;
+    if (!isLive(lease, Date.now())) {
+      return status ? json(200, { state: waiting(lease) })
+        : json(503, { error: 'offline', launcher: '/' });
+    }
+    if (scheduled || status) {
+      let reason = 'unexpected_http_status';
+      const response = await forward({
+        requestContext: { domainName: PROJECT_HOST, http: { method: 'GET' } }, rawPath: '/__ready',
+      }, PRIVATE_IP, 8080, (failure) => { reason = failure; });
+      if (response.statusCode !== 200) {
+        if (scheduled) audit({ event: 'readiness_failed', status: response.statusCode, reason });
+        return scheduled ? undefined : json(200, { state: waiting(lease) });
+      }
+      if (!await recordReadyOrActivity(store, lease, Date.now(), false)) {
+        if (scheduled) {
+          audit({ event: 'readiness_write_skipped', reason: 'lease_changed_or_expired' });
+          return;
+        }
+        const current = await store.read();
+        const ready = isLive(current, Date.now()) && current.startedAt === lease.startedAt
+          && current.lastActivity !== undefined;
+        return json(200, { state: ready ? 'ready' : waiting(current) });
+      }
+      if (lease.lastActivity === undefined) audit({ event: 'readiness_recorded', source: scheduled ? 'sweep' : 'status' });
+      return scheduled ? undefined : json(200, { state: 'ready' });
+    }
+    if (lease.lastActivity === undefined) return json(503, { state: 'starting', launcher: '/' });
+    const response = await forward(event, PRIVATE_IP, 8080);
+    if (response.statusCode >= 200 && response.statusCode < 400) {
+      await recordReadyOrActivity(store, lease, Date.now(), true);
+    }
+    return response;
+  } catch (error) {
+    reportError(scheduled ? 'readiness_probe_failed' : 'proxy_failed', error);
+    if (scheduled) throw error;
+    return json(503, { error: 'state temporarily unavailable' });
+  }
+}

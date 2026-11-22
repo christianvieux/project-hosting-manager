@@ -12,6 +12,7 @@
     "verbatimModuleSyntax": true
   },
   "include": [
+    "infra/runtime/**/*.ts",
     "src/**/*.ts",
     "test/**/*.ts"
   ]

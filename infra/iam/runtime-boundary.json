@@ -1,0 +1,59 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::phm-prototype-artifact-*/host/*.tar.gz",
+      "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-host" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:us-east-1:ACCOUNT_ID:log-group:/aws/lambda/phm-prototype-*:log-stream:*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
+      "Resource": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/phm-prototype-lease",
+      "Condition": { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["host"] } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*",
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
+      "Resource": "arn:aws:ec2:us-east-1:ACCOUNT_ID:instance/*",
+      "Condition": { "StringEquals": { "aws:ResourceTag/Project": "PHM", "aws:ResourceTag/Environment": "prototype" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
+        "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-proxy" },
+        "ArnNotLike": { "lambda:SourceFunctionArn": "arn:aws:lambda:*:*:function:*" },
+        "StringEquals": { "aws:RequestedRegion": "us-east-1" }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": "arn:aws:lambda:us-east-1:ACCOUNT_ID:function:phm-prototype-sweep",
+      "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-schedule" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": "arn:aws:lambda:us-east-1:ACCOUNT_ID:function:phm-prototype-proxy",
+      "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-sweep" } }
+    }
+  ]
+}

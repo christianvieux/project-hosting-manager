@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AuthorizeTaggedPhmRules",
+      "Effect": "Allow",
+      "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"],
+      "Resource": "arn:aws:ec2:us-east-1:{{ACCOUNT_ID}}:security-group-rule/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "PHM",
+          "aws:RequestTag/Environment": "prototype"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["Project", "Environment"]
+        }
+      }
+    },
+    {
+      "Sid": "ReadVpcSecurityGroupsForLambda",
+      "Effect": "Allow",
+      "Action": "ec2:GetSecurityGroupsForVpc",
+      "Resource": "arn:aws:ec2:us-east-1:{{ACCOUNT_ID}}:vpc/{{VPC_ID}}"
+    }
+  ]
+}

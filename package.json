@@ -1,5 +1,5 @@
 {
-  "name": "project-runtime-manager",
+  "name": "project-hosting-manager",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "node": "24.x"
   },
   "scripts": {
-    "prm": "node src/cli.ts",
+    "phm": "node src/cli.ts",
     "validate:projects": "node --input-type=module -e \"import { loadProjects } from './src/config.ts'; const projects = await loadProjects(); console.log(projects.map(({ id }) => id).join('\\n'));\"",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-isolation=none"

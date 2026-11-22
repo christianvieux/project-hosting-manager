@@ -1,6 +1,6 @@
-# Working on PRM
+# Working on PHM
 
-PRM is an independent, reusable manager for on-demand application runtimes. See
+PHM is an independent, reusable manager for on-demand application runtimes. See
 [README.md](README.md) for the current scope, architecture, and local commands.
 
 - Use Node.js 24, strict TypeScript, and native Node APIs. Add a dependency only
