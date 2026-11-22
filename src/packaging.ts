@@ -1,4 +1,4 @@
-import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from './command.ts';
@@ -55,6 +55,16 @@ export async function withBuildContext<T>(
       `--work-tree=${context}`, 'restore', `--source=${revision}`, '--worktree',
       `--pathspec-from-file=${paths}`, '--pathspec-file-nul',
     ]);
+    const lockPath = join(directory, 'package-lock.json');
+    const lock = await lstat(lockPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (lock) {
+      if (!lock.isFile() || !files.includes('package-lock.json') || !files.includes('package.json')) {
+        throw new Error('A reviewed lockfile requires a regular file and an allowlisted upstream package manifest and lockfile.');
+      }
+      await writeFile(join(context, 'package-lock.json'), await readFile(lockPath));
+    }
     return await build(context, join(directory, 'Dockerfile'), join(temporary, 'image-id'));
   } finally {
     await rm(temporary, { recursive: true, force: true });

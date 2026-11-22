@@ -61,7 +61,7 @@ test('loads the pinned company website with its public deployment block', async 
   const company = projects.find(({ id }) => id === 'company-website');
   assert.ok(company);
   assert.equal(company.deployment.public, 'blocked');
-  assert.match(company.deployment.reason, /1 critical, 5 high, and 1 moderate/);
+  assert.match(company.deployment.reason, /approved in-place host update/);
   assert.deepEqual(company.lifecycle, { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 });
   assert.equal(company.services.length, 1);
   assert.deepEqual(company.services[0], {

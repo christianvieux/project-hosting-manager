@@ -253,6 +253,45 @@ and a deployment check that honors each registry entry's public status.
 Multi-service orchestration and durable application volumes need separate
 design.
 
+## Portfolio deployment status
+
+The public [PHM launcher](https://phm-demo.christianvieuxdev.com/) still
+activates the fixture. The portfolio deployment review left the EC2 host
+stopped and made no AWS changes.
+
+| Application | Status | Deployment requirements |
+| --- | --- | --- |
+| Company website | Local-only, public deployment blocked | Pinned to `0af787fefad659ef3c26ba78394571f0e009c363` in [company-web-site-lab](https://github.com/christianvieux/company-web-site-lab). Uses `PORT` and `NODE_ENV`, with no database, secrets, or persistent volumes. |
+| Recipe app | Blocked | Upstream reads `MONGODB_URI`, `DATABASE`, `PASSWORD`, `SESSION_SECRET`, and `PORT`. It needs verified replacement credentials, a scoped secret reader, and approved database egress. |
+| Famous Quotes | Blocked | The frontend reads `VITE_API_URL`. The API reads `MONGODB_URI`, `SESSION_SECRET`, `ALLOWED_ORIGINS`, and `PORT`. The pair needs replacement credentials, a production build, and compatible public routes. |
+| Chapterlist and File Sharing | Deployment not attempted | Legacy settings list Python and .NET runtimes. File Sharing also needs separately reviewed access to storage and a database. |
+
+The company build uses a reviewed npm lockfile under
+`packaging/company-website/`. It resolves the seven npm findings in the
+upstream lockfile and leaves the pinned repository and original
+`package.json` intact. PHM exports the approved files into its temporary
+build context, then applies the reviewed lockfile before running
+`npm ci --omit=dev --ignore-scripts`. Run `npm run phm -- build company-website`,
+`npm run phm -- run company-website`, and `npm run phm -- status company-website`
+for a local smoke test. Stop with Ctrl-C or `npm run phm -- stop company-website`.
+The local Docker smoke test verified readiness, staff and project list
+and detail pages, the navigation stylesheet, 404 responses for unknown
+records, UID 1000, and container removal. The reviewed lockfile returned
+zero findings from `npm audit --omit=dev`.
+
+The live host reads one exact bundle from S3, and its bootstrap imports the
+bundle once. A changed bundle key changes EC2 user data, and the Terraform
+configuration replaces the instance on a user-data change. The current
+deployment also has the optional private SSM smoke attachment disabled.
+A public deployment requires an approved in-place artifact delivery path
+under the existing IAM boundary and a verified routing strategy for the
+company site's navigation and CSS, which use root-relative URLs. The
+prototype currently forwards only the fixture's `/app` paths.
+
+The review added no AWS resources or recurring AWS charges. Rotate the
+exposed legacy database and session credentials, invalidate affected
+sessions, and revoke the historical File Sharing AWS keys at their issuer.
+
 ## Cost estimate
 
 Us-east-1 on-demand USD, before taxes and without credits or free-tier

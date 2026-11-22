@@ -34,6 +34,6 @@
   },
   "deployment": {
     "public": "blocked",
-    "reason": "Dependency audit reported 1 critical, 5 high, and 1 moderate finding. Remediation is required before public deployment."
+    "reason": "The reviewed local build remediates the npm advisories. Public deployment requires an approved in-place host update and verified public routing."
   }
 }
