@@ -1,6 +1,7 @@
-import { runCommand } from './command.ts';
+import { runCommand, runPrivateCommand } from './command.ts';
 
 export type DockerCommand = (args: string[], signal?: AbortSignal) => Promise<string>;
+export type DockerInput = (id: string, input: string, signal: AbortSignal) => Promise<void>;
 
 export class DockerTimeoutError extends Error {
   constructor(operation: string, seconds: number) {
@@ -25,7 +26,7 @@ async function runDocker(args: string[], env: NodeJS.ProcessEnv, signal?: AbortS
   }
 }
 
-export async function connectLocalDocker(): Promise<DockerCommand> {
+export async function connectLocalDocker(): Promise<DockerCommand & { startWithInput: DockerInput }> {
   const configuredHost = process.env.DOCKER_CONTEXT ? undefined : process.env.DOCKER_HOST;
   const host = configuredHost || await runDocker([
     'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}',
@@ -45,5 +46,11 @@ export async function connectLocalDocker(): Promise<DockerCommand> {
   if (!(Number.parseInt(version, 10) >= 28)) {
     throw new Error('Local PHM requires Docker Engine 28 or later for loopback-only port publishing.');
   }
-  return docker;
+  return Object.assign(docker, {
+    async startWithInput(id: string, input: string, signal: AbortSignal) {
+      await runPrivateCommand('docker', ['container', 'start', '--attach', '--interactive', id], {
+        env, signal, input,
+      });
+    },
+  });
 }

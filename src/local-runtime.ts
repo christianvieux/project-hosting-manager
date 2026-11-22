@@ -4,14 +4,21 @@ import { request } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import { CommandError } from './command.ts';
 import type { ProjectConfig, ServiceConfig } from './config.ts';
-import { DockerTimeoutError, type DockerCommand } from './docker.ts';
+import { DockerTimeoutError, type DockerCommand, type DockerInput } from './docker.ts';
+import { applicationInput, imageIdPattern, isolatedCommand, probeIsolated } from './isolation.ts';
 import { withBuildContext } from './packaging.ts';
+import type { SecretResolver } from './secrets.ts';
 
 type Labels = Record<string, string>;
-type Image = { Id: string; Config: { Labels: Labels | null } };
+type Image = { Id: string; Config: { Labels: Labels | null; Volumes?: Record<string, unknown> | null } };
 type Container = Image & {
+  HostConfig?: { NetworkMode: string };
+  Mounts?: unknown[];
   State: { Status: string; ExitCode: number; StartedAt: string };
-  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
+  NetworkSettings: {
+    Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null;
+    Networks?: Record<string, unknown>;
+  };
 };
 
 export type Readiness = { ready: boolean; detail: string };
@@ -21,6 +28,12 @@ export type SupervisedContainer = {
   stop(): Promise<void>;
 };
 type Probe = (service: ServiceConfig, signal?: AbortSignal) => Promise<Readiness>;
+type ApplicationLaunch = {
+  reviewedImage: string;
+  hostEnvironment: NodeJS.ProcessEnv;
+  resolveSecret: SecretResolver;
+  startWithInput: DockerInput;
+};
 
 const loopback = '127.0.0.1';
 const launchLabel = 'io.phm.launch';
@@ -42,7 +55,8 @@ function targetFor(project: ProjectConfig) {
     'org.opencontainers.image.revision': repository.commit,
     'org.opencontainers.image.source': repository.url,
   };
-  const launch = createHash('sha256').update(JSON.stringify([repository, port, startup, environment])).digest('hex');
+  const settings = project.localApplication ? project : [repository, port, startup, environment];
+  const launch = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
   return {
     name: `phm-${project.id}.${id}`,
     tag: `phm/${project.id}/${id}:${repository.commit}`,
@@ -51,6 +65,7 @@ function targetFor(project: ProjectConfig) {
     launch,
     service,
     environment,
+    application: project.localApplication,
   };
 }
 
@@ -112,7 +127,7 @@ function probeHttp(service: ServiceConfig, signal?: AbortSignal): Promise<Readin
   });
 }
 
-export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHttp) {
+export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHttp, applicationLaunch?: ApplicationLaunch) {
   type Target = ReturnType<typeof targetFor>;
 
   async function managedContainer(target: Target, signal?: AbortSignal): Promise<Container | undefined> {
@@ -123,10 +138,10 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
     return container;
   }
 
-  async function managedImage(target: Target, signal?: AbortSignal): Promise<Image | undefined> {
-    const image = await inspect(docker, 'image', target.tag, signal);
+  async function managedImage(target: Target, signal?: AbortSignal, reference = target.tag): Promise<Image | undefined> {
+    const image = await inspect(docker, 'image', reference, signal);
     if (image && !hasLabels(image, target.ownership)) {
-      throw new Error(`Image tag ${target.tag} is occupied by a resource that PHM does not own.`);
+      throw new Error(`Image reference ${reference} points to a resource that PHM does not own.`);
     }
     return image;
   }
@@ -140,10 +155,16 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
     const port = target.service.port;
     const bindings = container.NetworkSettings.Ports?.[`${port}/tcp`];
     const binding = bindings?.[0];
-    if (bindings?.length !== 1 || binding?.HostIp !== loopback || binding.HostPort !== String(port)) {
+    if (target.application && (container.HostConfig?.NetworkMode !== 'none' || container.Mounts?.length !== 0
+        || !container.NetworkSettings.Networks
+        || Object.keys(container.NetworkSettings.Networks).some((name) => name !== 'none'))) {
+      return { state, readiness: { ready: false, detail: 'expected isolated container settings are missing' } };
+    }
+    if (!target.application && (bindings?.length !== 1 || binding?.HostIp !== loopback || binding.HostPort !== String(port))) {
       return { state, readiness: { ready: false, detail: 'expected loopback port binding is missing' } };
     }
-    const readiness = await probe(target.service, signal);
+    const readiness = target.application ? await probeIsolated(docker, container.Id, target.service, signal)
+      : await probe(target.service, signal);
     if (!readiness.ready) return { state, readiness };
 
     signal?.throwIfAborted();
@@ -203,19 +224,44 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
   async function startContainer(project: ProjectConfig, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const target = targetFor(project);
+    const { application } = target;
+    if (application && (!signal || !applicationLaunch || !imageIdPattern.test(applicationLaunch.reviewedImage))) {
+      throw new Error('Local applications require supervised startup with an explicitly reviewed image ID.');
+    }
+    const isolated = application && signal && applicationLaunch
+      ? { config: application, launch: applicationLaunch, signal } : undefined;
     const attemptId = randomUUID();
     let container = await managedContainer(target, signal);
     let createdId: string | undefined;
     let creationAttempted = false;
+    let privateInput: string | undefined;
+    let attachmentFailed = false;
     try {
       signal?.throwIfAborted();
       if (!container) {
-        const image = await managedImage(target, signal);
+        const image = await managedImage(target, signal, isolated?.launch.reviewedImage);
         signal?.throwIfAborted();
         if (!image || !hasLabels(image, target.source)) {
+          if (isolated) throw new Error('The reviewed application image is missing or has an unexpected source revision.');
           throw new Error(`Image ${target.tag} is missing or stale. Run phm build ${project.id} first.`);
         }
         const { port, startup } = target.service;
+        if (isolated) {
+          if (image.Id !== isolated.launch.reviewedImage || !hasLabels(image, { [launchLabel]: target.launch })
+              || Object.keys(image.Config.Volumes ?? {}).length) {
+            throw new Error('The reviewed image must match the application configuration and declare no image volumes.');
+          }
+          privateInput = await applicationInput(
+            isolated.config, port, isolated.launch.hostEnvironment, isolated.launch.resolveSecret, isolated.signal,
+          );
+        }
+        const command = isolated ? isolatedCommand(isolated.config, target.service) : {
+          flags: [
+            '--user', 'node', '--publish', `${loopback}:${port}:${port}`, '--entrypoint', 'node',
+            ...target.environment.flatMap(([key, value]) => ['--env', `${key}=${value}`]),
+          ],
+          args: startup.slice(1),
+        };
         const labels: Labels = {
           ...target.ownership, ...target.source, [launchLabel]: target.launch, [attemptLabel]: attemptId,
         };
@@ -223,12 +269,9 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
         try {
           creationAttempted = true;
           createdId = (await docker([
-            'container', 'create', '--name', target.name, '--init', '--read-only', '--user', 'node',
+            'container', 'create', '--name', target.name, '--init', '--read-only',
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pull', 'never',
-            '--publish', `${loopback}:${port}:${port}`, '--entrypoint', 'node',
-            ...labelArgs(labels),
-            ...target.environment.flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-            image.Id, ...startup.slice(1),
+            ...labelArgs(labels), ...command.flags, image.Id, ...command.args,
           ], signal)).trim();
         } catch (error) {
           if (!dockerError(error, /container name .*already in use/i)) throw error;
@@ -251,7 +294,10 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
       const id = container?.Id ?? createdId;
       if (!id) throw new Error('Docker did not report a container ID.');
       const alreadyRunning = container?.State.Status === 'running';
-      if (!alreadyRunning) {
+      if (isolated && privateInput !== undefined) {
+        void isolated.launch.startWithInput(id, privateInput, isolated.signal).catch(() => { attachmentFailed = true; });
+        privateInput = undefined;
+      } else if (!alreadyRunning) {
         try {
           await docker(['container', 'start', id], signal);
         } catch (error) {
@@ -267,10 +313,17 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
       }
 
       const attempts = Math.min(target.service.health.failureThreshold, 10);
+      const launchDeadline = performance.now() + 5000;
       for (let attempt = 1; attempt <= attempts; attempt++) {
         signal?.throwIfAborted();
         const status = await statusOf(target, await inspect(docker, 'container', id, signal), signal);
         signal?.throwIfAborted();
+        if (attachmentFailed) throw new Error('Application startup failed during the private launch.');
+        if (isolated && status.state === 'created' && performance.now() < launchDeadline) {
+          await wait(100, undefined, { signal });
+          attempt--;
+          continue;
+        }
         if (status.readiness.ready) return { id, alreadyRunning, status };
         if (status.state !== 'running' || attempt === attempts) {
           const exit = status.state === 'exited' ? ` (exit code ${status.exitCode})` : '';
@@ -297,23 +350,25 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
   }
 
   return {
-    async build(project: ProjectConfig): Promise<string> {
+    async build(project: ProjectConfig, reviewed = false): Promise<string> {
       const target = targetFor(project);
+      if (target.application && !reviewed) throw new Error('Review the source and packaging before building a local application.');
       await managedImage(target);
       return withBuildContext(project.id, target.service.repository, async (context, dockerfile, imageIdFile) => {
+        const labels = { ...target.ownership, ...target.source, ...(target.application && { [launchLabel]: target.launch }) };
         await docker([
           'build', '--builder', 'default', '--file', dockerfile, '--iidfile', imageIdFile,
-          ...labelArgs({ ...target.ownership, ...target.source }), context,
+          ...labelArgs(labels), context,
         ]);
         const id = (await readFile(imageIdFile, 'utf8')).trim();
-        if (!/^sha256:[0-9a-f]{64}$/.test(id)) throw new Error('Docker did not report a valid image ID.');
+        if (!imageIdPattern.test(id)) throw new Error('Docker did not report a valid image ID.');
         const built = await inspect(docker, 'image', id);
-        if (!built || !hasLabels(built, { ...target.ownership, ...target.source })) {
+        if (!built || !hasLabels(built, labels)) {
           throw new Error('The built image is missing or its ownership could not be verified.');
         }
         await managedImage(target);
         await docker(['image', 'tag', id, target.tag]);
-        return target.tag;
+        return target.application ? id : target.tag;
       });
     },
 

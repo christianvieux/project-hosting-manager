@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 export interface ProjectConfig {
   id: string;
   services: ServiceConfig[];
+  localApplication?: LocalApplicationConfig;
   lifecycle: {
     idleTimeoutMinutes: number;
     maxRuntimeMinutes: number;
@@ -13,6 +14,12 @@ export interface ProjectConfig {
     public: 'blocked' | 'review-required';
     reason: string;
   };
+}
+
+export interface LocalApplicationConfig {
+  workingDirectory: string;
+  requiredEnvironment: string[];
+  secrets: { name: string; parameter: string }[];
 }
 
 export interface ServiceConfig {
@@ -175,8 +182,53 @@ function validateService(input: unknown, path: string): ServiceConfig {
   };
 }
 
+function validateLocalApplication(
+  input: unknown, path: string, id: string, services: ServiceConfig[],
+): LocalApplicationConfig {
+  const app = object(input, path, ['workingDirectory', 'requiredEnvironment', 'secrets']);
+  const workingDirectory = string(app.workingDirectory, `${path}.workingDirectory`);
+  if (workingDirectory !== '.' && !safeRelativePath(workingDirectory)) {
+    invalid(`${path}.workingDirectory`, 'expected a path relative to /app');
+  }
+  const [service] = services;
+  if (services.length !== 1 || service.volumes.length > 0 || service.port < 1024) {
+    invalid(path, 'requires one service, no volumes, and an unprivileged port');
+  }
+  if (Object.entries(service.environment).some(([key, value]) => (
+    key !== 'PORT' && (key !== 'NODE_ENV' || value !== 'production')
+  ))) {
+    invalid(path, 'use requiredEnvironment for settings and secrets for private values');
+  }
+  if (!Array.isArray(app.requiredEnvironment) || !Array.isArray(app.secrets)) {
+    invalid(path, 'requiredEnvironment and secrets must be arrays');
+  }
+  const environmentName = (input: unknown, field: string) => {
+    const name = string(input, field, /^[A-Z_][A-Z0-9_]{0,95}$/);
+    if (/^(?:AWS_|NODE_|LD_|DYLD_|SSL_|OPENSSL_|NPM_|BASH_|DOCKER_|PHM_)/.test(name)
+        || ['HOME', 'HOSTNAME', 'PATH', 'PORT', 'IFS', 'ENV', 'SHELL', 'TMPDIR'].includes(name)) {
+      invalid(field, 'reserved runtime or credential variable name');
+    }
+    return name;
+  };
+  const requiredEnvironment = Array.from(app.requiredEnvironment, (item: unknown, index) => (
+    environmentName(item, `${path}.requiredEnvironment[${index}]`)
+  ));
+  const secrets = Array.from(app.secrets, (input: unknown, index) => {
+    const field = `${path}.secrets[${index}]`;
+    const secret = object(input, field, ['name', 'parameter']);
+    const name = environmentName(secret.name, `${field}.name`);
+    const parameter = string(secret.parameter, `${field}.parameter`);
+    if (parameter !== `/phm/apps/${id}/${name}`) {
+      invalid(`${field}.parameter`, 'must match the application and variable namespace exactly');
+    }
+    return { name, parameter };
+  });
+  unique([...requiredEnvironment, ...secrets.map(({ name }) => name)], path, 'environment name');
+  return { workingDirectory, requiredEnvironment, secrets };
+}
+
 export function validateProjectConfig(input: unknown, path = 'project'): ProjectConfig {
-  const project = object(input, path, ['id', 'services', 'lifecycle', 'deployment']);
+  const project = object(input, path, ['id', 'services', 'lifecycle', 'deployment', 'localApplication']);
   const id = string(project.id, `${path}.id`, identifier);
   if (!Array.isArray(project.services) || project.services.length === 0) {
     invalid(`${path}.services`, 'expected a nonempty array');
@@ -196,10 +248,16 @@ export function validateProjectConfig(input: unknown, path = 'project'): Project
     invalid(`${path}.deployment.public`, 'expected blocked or review-required');
   }
   const reason = string(deployment.reason, `${path}.deployment.reason`, /\S/);
+  const localApplication = project.localApplication === undefined ? undefined
+    : validateLocalApplication(project.localApplication, `${path}.localApplication`, id, services);
+  if (localApplication && deployment.public !== 'blocked') {
+    invalid(`${path}.deployment.public`, 'local application onboarding requires a public deployment block');
+  }
 
   return {
     id,
     services,
+    ...(localApplication && { localApplication }),
     lifecycle: { idleTimeoutMinutes: idle, maxRuntimeMinutes: max },
     deployment: { public: deployment.public, reason },
   };
@@ -218,8 +276,8 @@ export async function loadProjects(
     let input: unknown;
     try {
       input = JSON.parse(source);
-    } catch (error) {
-      throw new Error(`${path}: invalid JSON`, { cause: error });
+    } catch {
+      throw new Error(`${path}: invalid JSON`);
     }
     return validateProjectConfig(input, path);
   }));

@@ -112,6 +112,160 @@ deployment pending dependency remediation.
 The AWS stack serves the purpose-built fixture on its private port. A
 local registry entry alone does not publish an application or create DNS.
 
+### Onboard an application with private configuration
+
+Use Linux or WSL with Node.js 24, Docker Engine 28 or later on a trusted
+local socket, and AWS CLI v2 for Parameter Store operations. This workflow
+requires one reviewed Node.js HTTP service that can start and answer its
+readiness probe with loopback networking alone.
+
+1. Review the exact upstream commit, dependencies, install scripts, and
+   runtime code. Add `projects/<id>.json` with a stable ID, a full commit
+   SHA, an argument array beginning with `node`, and a readiness route and
+   expected status. Set `deployment.public` to `blocked`. Set the working
+   directory relative to `/app`, use an internal port between 1024 and 65535,
+   and list every required setting and secret under `localApplication`.
+   Use ordinary environment variables for non-sensitive settings and only
+   SecureString references for secrets. Leave either list empty when unused.
+2. Create `packaging/<id>/files.json` listing the tracked files PHM should
+   export and `packaging/<id>/Dockerfile` with the reviewed build procedure.
+   Use a Node.js 24 image with `/usr/local/bin/node`, copy the app under
+   `/app`, and use exec-form build commands, for example
+   `RUN ["npm","ci","--omit=dev","--ignore-scripts"]`. Review any lifecycle
+   scripts the app needs before enabling them. Keep build arguments,
+   dependency feeds, image environment, and build artifacts free of secrets.
+   PHM exports regular files from the pinned HTTPS revision into an ignored
+   temporary workspace. The current source fetch requires a repository
+   readable without Git credentials. Ensure UID/GID 1000 can run the service
+   with a read-only filesystem and no mounted or image-declared volumes.
+3. Run `npm run validate:projects`, `npm run typecheck`, and `npm test`.
+   Review the manifest, Dockerfile, and file allowlist together, then run
+   `npm run phm:app -- build <id> --reviewed`. Save the returned
+   `sha256:…` image ID for the run. Rebuild and review when the manifest,
+   packaging, or source revision changes. The run verifies the image ID,
+   pinned revision, and application configuration against the built image.
+4. If the app declares secrets, follow the Parameter Store procedure below.
+   Set any required non-sensitive settings in the local operator environment.
+   For example, run
+   `APP_MODE=check npm run phm:app -- run <id> <reviewed-image-id>`.
+   PHM resolves declared secrets before creating the container. From another
+   terminal, run `npm run phm:app -- status <id>` to check readiness again.
+   End the foreground run with Ctrl-C or use
+   `npm run phm:app -- stop <id>`. Verify that status reports the container
+   absent. The supervisor also removes its container after startup failure,
+   application exit, or a configured idle or maximum runtime deadline.
+
+Illustrative `projects/example-app.json`. Replace the sample repository and
+revision with the exact source you reviewed.
+
+```json
+{
+  "id": "example-app",
+  "services": [
+    {
+      "id": "web",
+      "repository": {
+        "url": "https://github.com/example-org/example-app",
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "runtime": "nodejs24",
+      "startup": ["node", "server.js", "--mode", "check"],
+      "port": 8080,
+      "environment": {},
+      "health": {
+        "method": "GET",
+        "path": "/ready",
+        "expectedStatus": 200,
+        "intervalSeconds": 30,
+        "timeoutSeconds": 2,
+        "failureThreshold": 5
+      },
+      "volumes": []
+    }
+  ],
+  "localApplication": {
+    "workingDirectory": ".",
+    "requiredEnvironment": ["APP_MODE"],
+    "secrets": [
+      { "name": "APP_SIGNING_SECRET", "parameter": "/phm/apps/example-app/APP_SIGNING_SECRET" }
+    ]
+  },
+  "lifecycle": { "idleTimeoutMinutes": 15, "maxRuntimeMinutes": 45 },
+  "deployment": { "public": "blocked", "reason": "Local onboarding only." }
+}
+```
+
+#### Register and rotate secrets
+
+After separate approval, an AWS administrator can use the local IAM renderer
+below to review policies for dedicated operator profiles. Substitute the
+registered project ID, approved account ID, and region.
+
+```sh
+node infra/iam/application-policy.mjs example-app "$PHM_ACCOUNT_ID" us-east-1 read
+node infra/iam/application-policy.mjs example-app "$PHM_ACCOUNT_ID" us-east-1 write
+```
+
+The policies grant only `ssm:GetParameter` or `ssm:PutParameter` on the
+exact declared parameter ARNs. Use separate reader and writer profiles and
+verify they have no additional grants that broaden access. The prototype's
+EC2 and Lambda roles receive no application parameter permissions.
+
+Use a private, interactive Bash terminal and the approved writer profile.
+Confirm the identity and account before supplying values. Disable AWS CLI
+history explicitly on each selected profile. Avoid debug output and terminal
+recorders. The command below takes a single line of input without echo.
+
+```bash
+export AWS_PROFILE=phm-example-writer AWS_REGION=us-east-1
+aws sts get-caller-identity --profile "$AWS_PROFILE" --region "$AWS_REGION"
+aws configure set cli_history disabled --profile "$AWS_PROFILE"
+(
+  set +x
+  unset phm_secret
+  IFS= read -r -s -p 'Secret value: ' phm_secret || exit 1
+  builtin printf '\n' >&2
+  builtin printf '%s' "$phm_secret" |
+    npm run phm:app -- secret-put example-app APP_SIGNING_SECRET
+)
+```
+
+PHM sends the value to AWS CLI through an anonymous stdin descriptor backed
+by Linux tmpfs. It removes the temporary pathname before writing any data.
+Parameter Store saves a Standard SecureString using the default `aws/ssm` key.
+PHM discards AWS CLI error details and prints
+only the parameter's application and variable names on success. For rotation,
+use the same workflow with `--replace` after the variable name. Stop any
+existing session and launch again with the approved reader profile, whose
+CLI history must also be disabled. Verify readiness and retire the old
+credential at its issuer when the replacement works. Parameter Store retains
+historical versions. Keep version and history access out of reader roles.
+
+The AWS-managed `aws/ssm` key does not enforce app-by-app cryptographic
+isolation. IAM exact parameter permissions govern retrieval, and AWS account
+principals with broader SSM access can decrypt parameters through that key.
+PHM adds no customer-managed key. [AWS Parameter Store access guidance](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-setting-up.html)
+
+#### Runtime boundary
+
+PHM uses the local Docker daemon to launch UID/GID 1000 with a read-only
+root filesystem, no volumes, no network except internal loopback, no
+published port, no additional capabilities, and no container log driver.
+PHM passes the declared values in memory over stdin and probes the configured
+route from inside the container. The values stay out of Docker configuration,
+command arguments, the build context, and generated files. Docker and host
+administrators are trusted because they control the daemon and can inspect
+process memory. Review the application itself because it can read the values
+it receives. During a run use `status` to check the internal route. Apps
+requiring a browser, database, outbound API, or other network peer need a
+different isolation design before they can use this workflow.
+
+The new onboarding entry point runs locally and is excluded from the EC2
+bundle. Before deploying a real app, review its dependency and public access
+status, enforce per-app network and identity boundaries including EC2
+metadata access, approve the exact-ARN policies, and validate routing, leases,
+and shutdown in an approved AWS exercise.
+
 ## AWS prototype
 
 The Terraform prototype uses API Gateway, Lambda, and one shared EC2 host.

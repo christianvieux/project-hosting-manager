@@ -243,7 +243,10 @@ plugin. The reviewed AMI must have a working agent.
 [SSM port forwarding](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html)
 
 Follow the [local onboarding workflow](../README.md#onboard-a-local-project)
-for additional local projects. The AWS prototype has one fixture and one
+for additional local projects. The
+[private configuration workflow](../README.md#onboard-an-application-with-private-configuration)
+is a separate local-only path. Its Parameter Store policies are rendered for
+operator profiles and have not been deployed. The AWS prototype has one fixture and one
 shared instance lease. A future multi-project stack needs an explicit
 hostname-to-project mapping, per-project leases and quotas, isolated origins,
 and a deployment check that honors each registry entry's public status.

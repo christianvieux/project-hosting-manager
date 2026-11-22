@@ -1,12 +1,32 @@
-import { loadProjects } from './config.ts';
+import { loadProjects, type ProjectConfig } from './config.ts';
 import { connectLocalDocker } from './docker.ts';
 import { createLocalRuntime, type LocalStatus } from './local-runtime.ts';
 import { superviseProject } from './supervisor.ts';
 
-function describe(status: LocalStatus): string {
+export function describe(status: LocalStatus): string {
   if (status.state === 'absent') return 'not running (no container)';
   const exit = status.state === 'exited' ? ` (exit code ${status.exitCode})` : '';
   return `${status.state}${exit}, ${status.readiness.ready ? 'ready' : 'not ready'} (${status.readiness.detail})`;
+}
+
+export async function runSupervised(project: ProjectConfig, runtime: ReturnType<typeof createLocalRuntime>) {
+  const operator = new AbortController();
+  const interrupt = () => operator.abort(new Error('SIGINT'));
+  const terminate = () => operator.abort(new Error('SIGTERM'));
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', terminate);
+  try {
+    const location = project.localApplication ? 'inside its isolated container' : `at http://127.0.0.1:${project.services[0].port}`;
+    const { done } = superviseProject(project, runtime, {
+      signal: operator.signal,
+      onReady: () => console.log(`${project.id} supervised and ready ${location}`),
+    });
+    const reason = await done;
+    console.log(`${project.id} supervisor ended: ${reason}`);
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+  }
 }
 
 async function main([command, id, ...extra]: string[]): Promise<void> {
@@ -15,6 +35,7 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
   }
   const project = (await loadProjects()).find((candidate) => candidate.id === id);
   if (!project) throw new Error(`Unknown project ${JSON.stringify(id)}.`);
+  if (project.localApplication) throw new Error('Use npm run phm:app for local application onboarding.');
   const runtime = createLocalRuntime(await connectLocalDocker());
 
   switch (command) {
@@ -33,31 +54,17 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     case 'stop':
       console.log(`${id} ${await runtime.stop(project) ? 'stopped and removed' : 'already stopped'}`);
       break;
-    case 'run': {
-      const operator = new AbortController();
-      const interrupt = () => operator.abort(new Error('SIGINT'));
-      const terminate = () => operator.abort(new Error('SIGTERM'));
-      process.on('SIGINT', interrupt);
-      process.on('SIGTERM', terminate);
-      try {
-        const { done } = superviseProject(project, runtime, {
-          signal: operator.signal,
-          onReady: () => console.log(`${id} supervised and ready at http://127.0.0.1:${project.services[0].port}`),
-        });
-        const reason = await done;
-        console.log(`${id} supervisor ended: ${reason}`);
-      } finally {
-        process.off('SIGINT', interrupt);
-        process.off('SIGTERM', terminate);
-      }
+    case 'run':
+      await runSupervised(project, runtime);
       break;
-    }
   }
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }

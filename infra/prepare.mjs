@@ -28,7 +28,12 @@ try {
       stripTypeScriptTypes(source.replace('../../src/lifecycle.ts', './lifecycle.mjs')));
   }
   for (const file of ['handler.mjs', 'launcher.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
-  for (const name of ['src', 'projects', 'package.json']) await cp(join(root, name), join(host, name), { recursive: true });
+  for (const name of ['src', 'projects', 'package.json']) {
+    await cp(join(root, name), join(host, name), {
+      recursive: true,
+      filter: (source) => source !== join(root, 'src/application-cli.ts'),
+    });
+  }
   await copyFile(process.execPath, join(host, 'node'));
   await chmod(join(host, 'node'), 0o755);
   await copyFile(join(root, 'infra/host/fixture.mjs'), join(host, 'fixture.mjs'));
