@@ -41,6 +41,42 @@ the workload Terraform state.
 [S3 state and locking permissions](https://developer.hashicorp.com/terraform/language/backend/s3)
 [API Gateway service-linked role](https://docs.aws.amazon.com/apigateway/latest/developerguide/using-service-linked-roles.html)
 
+### In-place application delivery authorization
+
+The live host has no SSM policy attachment. The deployment profile was
+denied `ssm:DescribeInstanceInformation` and has no permission to publish a
+runtime boundary version. An account owner must review the boundary and
+confirm the agent's registration prerequisites before a PHM activation.
+
+`in-place-policy.mjs` renders three IAM documents for review. Supply the
+approved account, existing EC2 instance, existing artifact bucket, project
+ID, and SHA-256 of the gzip-compressed Docker archive.
+
+```bash
+node infra/iam/in-place-policy.mjs host "$PHM_ACCOUNT_ID" "$PHM_INSTANCE_ID" "$PHM_ARTIFACT_BUCKET" company-website "$PHM_ARCHIVE_SHA256"
+node infra/iam/in-place-policy.mjs boundary "$PHM_ACCOUNT_ID" "$PHM_INSTANCE_ID" "$PHM_ARTIFACT_BUCKET" company-website "$PHM_ARCHIVE_SHA256"
+node infra/iam/in-place-policy.mjs operator "$PHM_ACCOUNT_ID" "$PHM_INSTANCE_ID" "$PHM_ARTIFACT_BUCKET" company-website "$PHM_ARCHIVE_SHA256"
+```
+
+The host grant covers one EC2 heartbeat and one application object beneath
+`host/apps/<project>/<sha256>.tar.gz`. Append the proposed boundary
+statements to the existing boundary. They scope the new SSM actions to the PHM
+host role and source instance. AWS requires a wildcard resource for the
+message channel APIs. The operator grant targets one instance and one
+owner-reviewed custom Command document. Installation still requires that
+document, a compatible agent, and verification of the rendered changes.
+The account owner can inspect agent status and command results using
+separate read access. [SSM authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ssm.html) · [Message Gateway authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ssmmessages.html)
+
+Leave the bootstrap object, EC2 user data, and fixture service intact.
+Upload the application archive to its digest key with create-only semantics.
+The custom document must validate the archive SHA-256 and the loaded image
+ID and pinned source revision, then smoke-test the image privately before
+switching port 8080. Preserve the fixture unit for rollback. If cutover
+fails, stop the candidate service, restore the fixture listener, and verify
+fixture readiness. Test the company site's navigation and CSS under the
+public route before approving public deployment.
+
 From the repository root, render with the approved account and reviewed AMI.
 The file under `infra/iam/` is a template. Paste only the generated
 `infra/deployment-permission-set.rendered.json` into IAM Identity Center.
