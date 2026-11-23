@@ -1,0 +1,263 @@
+diff --git a/controllers/authController.js b/controllers/authController.js
+index 4ae97b2..b2cb661 100644
+--- a/controllers/authController.js
++++ b/controllers/authController.js
+@@ -3,0 +4,10 @@ const User = require("../models/User");
++async function startSession(req, user) {
++  await new Promise((resolve, reject) => {
++    req.session.regenerate((error) => error ? reject(error) : resolve());
++  });
++  req.session.user = { id: String(user._id) };
++  await new Promise((resolve, reject) => {
++    req.session.save((error) => error ? reject(error) : resolve());
++  });
++}
++
+@@ -24 +34 @@ exports.signup = async (req, res) => {
+-    req.session.user = { id: newUser._id, email: newUser.email }; // Save user in session
++    await startSession(req, newUser);
+@@ -54 +64 @@ exports.login = async (req, res) => {
+-    req.session.user = { id: user._id, email: user.email }; // Save user in session
++    await startSession(req, user);
+@@ -63 +73,3 @@ exports.logout = (req, res) => {
+-  req.session.destroy(() => {
++  req.session.destroy((error) => {
++    if (error) return res.status(503).send("Application temporarily unavailable");
++    res.clearCookie("phm.recipe.sid", { path: res.locals.prefix });
+diff --git a/controllers/commentController.js b/controllers/commentController.js
+index ae7384c..e69988a 100644
+--- a/controllers/commentController.js
++++ b/controllers/commentController.js
+@@ -22 +22 @@ exports.addComment = async (req, res) => {
+-    res.redirect("back");
++    res.redirect(`/recipes/${req.params.recipeId}`);
+@@ -24 +24 @@ exports.addComment = async (req, res) => {
+-    res.status(500).send(`Error adding comment ${error}`);
++    res.status(500).send("Error adding comment");
+@@ -31 +31,2 @@ exports.deleteComment = async (req, res) => {
+-    if (!comment || comment.author.toString() !== req.session.user.id) {
++    if (!comment || comment.author.toString() !== req.session.user.id
++        || comment.recipe.toString() !== req.params.recipeId) {
+@@ -41 +42 @@ exports.deleteComment = async (req, res) => {
+-    res.redirect('back');
++    res.redirect(`/recipes/${req.params.recipeId}`);
+@@ -43 +44 @@ exports.deleteComment = async (req, res) => {
+-    res.status(500).send(`Error deleting comment ${error}`);
++    res.status(500).send("Error deleting comment");
+diff --git a/controllers/likeController.js b/controllers/likeController.js
+index 603718e..c767480 100644
+--- a/controllers/likeController.js
++++ b/controllers/likeController.js
+@@ -13 +13 @@ exports.likeRecipe = async (req, res) => {
+-        res.redirect("back");
++        res.redirect(`/recipes/${req.params.recipeId}`);
+@@ -15 +15 @@ exports.likeRecipe = async (req, res) => {
+-        res.status(500).send(`Error liking recipe ${error}`);
++        res.status(500).send("Error liking recipe");
+@@ -29 +29 @@ exports.unlikeRecipe = async (req, res) => {
+-        res.redirect("back");
++        res.redirect(`/recipes/${req.params.recipeId}`);
+diff --git a/controllers/recipeController.js b/controllers/recipeController.js
+index db55781..ac780b3 100644
+--- a/controllers/recipeController.js
++++ b/controllers/recipeController.js
+@@ -5 +5,6 @@ exports.getAllRecipes = async (req, res) => {
+-    const { search, category, page = 1 } = req.query;
++    const { search, category, page = "1" } = req.query;
++    if ((search !== undefined && (typeof search !== "string" || search.length > 80))
++        || (category !== undefined && (typeof category !== "string" || category.length > 20))
++        || typeof page !== "string" || !/^[1-9][0-9]{0,2}$/.test(page)) {
++      return res.status(400).send("Invalid recipe filters");
++    }
+@@ -12,2 +17,2 @@ exports.getAllRecipes = async (req, res) => {
+-        { title: { $regex: search, $options: 'i' } },
+-        { description: { $regex: search, $options: 'i' } }
++        { title: { $regex: RegExp.escape(search), $options: 'i' } },
++        { description: { $regex: RegExp.escape(search), $options: 'i' } }
+@@ -61 +66 @@ exports.getRecipeById = async (req, res) => {
+-    res.status(500).send(`Error fetching recipe ${error}`);
++    res.status(500).send("Error fetching recipe");
+@@ -106 +111 @@ exports.getEditRecipeForm = async (req, res) => {
+-    res.status(500).send(`Error fetching recipe ${error}`);
++    res.status(500).send("Error fetching recipe");
+@@ -141 +146 @@ exports.updateRecipe = async (req, res) => {
+-    res.status(400).send(`Error updating recipe ${error}`);
++    res.status(400).send("Error updating recipe");
+@@ -154 +159 @@ exports.deleteRecipe = async (req, res) => {
+-    res.status(500).send(`Error deleting recipe: ${error}`);
++    res.status(500).send("Error deleting recipe");
+diff --git a/middleware/validate.js b/middleware/validate.js
+index 7a774b7..0c144ec 100644
+--- a/middleware/validate.js
++++ b/middleware/validate.js
+@@ -8 +8 @@ exports.updateUser = [
+-    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
++    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array().map(({ path, msg }) => ({ path, msg })) });
+@@ -19 +19 @@ exports.signup = [
+-    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
++    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array().map(({ path, msg }) => ({ path, msg })) });
+@@ -29 +29 @@ exports.login = [
+-    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
++    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array().map(({ path, msg }) => ({ path, msg })) });
+diff --git a/views/pages/edit.ejs b/views/pages/edit.ejs
+index dabe386..d962174 100644
+--- a/views/pages/edit.ejs
++++ b/views/pages/edit.ejs
+@@ -11 +11 @@
+-          <%- include('../partials/recipe-form.ejs', {recipe, formAction: `/recipes/${recipe._id}?_method=PUT`}) %>
++          <%- include('../partials/recipe-form.ejs', {recipe, formAction: `${prefix}/recipes/${recipe._id}?_method=PUT`}) %>
+diff --git a/views/pages/home.ejs b/views/pages/home.ejs
+index 9084040..b19cf32 100644
+--- a/views/pages/home.ejs
++++ b/views/pages/home.ejs
+@@ -4 +4 @@
+-<a href="/recipes" class="btn btn-primary">Explore Recipes</a>
+\ No newline at end of file
++<a href="<%= prefix %>/recipes" class="btn btn-primary">Explore Recipes</a>
+\ No newline at end of file
+diff --git a/views/pages/login.ejs b/views/pages/login.ejs
+index 8a4bc96..209619d 100644
+--- a/views/pages/login.ejs
++++ b/views/pages/login.ejs
+@@ -7 +6,0 @@
+-  <link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/css/bootstrap.min.css" rel="stylesheet">
+@@ -27 +26 @@
+-            <form action="/auth/login" method="POST">
++            <form action="<%= prefix %>/auth/login" method="POST">
+@@ -49 +48 @@
+-                <p class="mb-0 small">Don't have an account? <a href="/auth/signup" class="text-decoration-none">Create Account</a></p>
++                <p class="mb-0 small">Don't have an account? <a href="<%= prefix %>/auth/signup" class="text-decoration-none">Create Account</a></p>
+@@ -58 +56,0 @@
+-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/js/bootstrap.bundle.min.js"></script>
+diff --git a/views/pages/new-recipe.ejs b/views/pages/new-recipe.ejs
+index 63ef863..e73cb6c 100644
+--- a/views/pages/new-recipe.ejs
++++ b/views/pages/new-recipe.ejs
+@@ -7 +7 @@
+-          <%- include('../partials/recipe-form.ejs', {recipe: {}, formAction: "/recipes"}) %>
++          <%- include('../partials/recipe-form.ejs', {recipe: {}, formAction: prefix + "/recipes"}) %>
+diff --git a/views/pages/recipe.ejs b/views/pages/recipe.ejs
+index 528fddc..1bd6aab 100644
+--- a/views/pages/recipe.ejs
++++ b/views/pages/recipe.ejs
+@@ -44 +44 @@
+-                <form action="/recipes/<%= recipe._id %>/likes/<%= recipe.likes.some(like => like._id.equals(user?.id)) ? 'unlike' : 'like' %>" method="POST" class="d-inline-block">
++                <form action="<%= prefix %>/recipes/<%= recipe._id %>/likes/<%= recipe.likes.some(like => like._id.equals(user?.id)) ? 'unlike' : 'like' %>" method="POST" class="d-inline-block">
+@@ -53,2 +53,2 @@
+-                <a href="/recipes/<%= recipe._id %>/edit" class="btn btn-sm btn-outline-primary rounded-pill px-3">Edit</a>
+-                <form action="/recipes/<%= recipe._id %>?_method=DELETE" method="POST" class="d-inline">
++                <a href="<%= prefix %>/recipes/<%= recipe._id %>/edit" class="btn btn-sm btn-outline-primary rounded-pill px-3">Edit</a>
++                <form action="<%= prefix %>/recipes/<%= recipe._id %>?_method=DELETE" method="POST" class="d-inline">
+@@ -70 +70 @@
+-            <form action="/recipes/<%= recipe._id %>/comments/new" method="POST" class="mb-4">
++            <form action="<%= prefix %>/recipes/<%= recipe._id %>/comments/new" method="POST" class="mb-4">
+@@ -78 +78 @@
+-              <p class="mb-0 small"><a href="/auth/login" class="text-decoration-none">Log in</a> to leave a comment or like this recipe.</p>
++              <p class="mb-0 small"><a href="<%= prefix %>/auth/login" class="text-decoration-none">Log in</a> to leave a comment or like this recipe.</p>
+@@ -93 +93 @@
+-                    <form action="/recipes/<%= recipe._id %>/comments/<%= comment._id %>?_method=DELETE" method="POST">
++                    <form action="<%= prefix %>/recipes/<%= recipe._id %>/comments/<%= comment._id %>?_method=DELETE" method="POST">
+diff --git a/views/pages/recipes.ejs b/views/pages/recipes.ejs
+index 3432356..73897fd 100644
+--- a/views/pages/recipes.ejs
++++ b/views/pages/recipes.ejs
+@@ -2 +1,0 @@
+-<link rel="stylesheet" href="/css/recipes.css">
+@@ -9 +8 @@
+-    <a href="/recipes/new" class="btn btn-primary rounded-pill px-4">Create Recipe</a>
++    <a href="<%= prefix %>/recipes/new" class="btn btn-primary rounded-pill px-4">Create Recipe</a>
+@@ -13 +12 @@
+-      Please <a href="/auth/login" class="alert-link">login</a> to create your own recipes!
++      Please <a href="<%= prefix %>/auth/login" class="alert-link">login</a> to create your own recipes!
+@@ -20 +19 @@
+-    <form action="/recipes" method="GET">
++    <form action="<%= prefix %>/recipes" method="GET">
+@@ -53 +52,8 @@
+-<% if (totalPages > 1) { %>
++<% if (totalPages > 1) {
++    const pageHref = (number) => {
++      const query = new URLSearchParams({ page: String(number) });
++      if (searchQuery) query.set('search', searchQuery);
++      if (categoryFilter) query.set('category', categoryFilter);
++      return `${prefix}/recipes?${query}`;
++    };
++%>
+@@ -59 +65 @@
+-            <a class="page-link" href="<%= page > 1 ? `/recipes?page=${Number(page) - 1}${searchQuery ? `&search=${searchQuery}` : ''}` : '#' %>" aria-label="Previous">
++            <a class="page-link" href="<%= page > 1 ? pageHref(Number(page) - 1) : '#' %>" aria-label="Previous">
+@@ -67 +73 @@
+-                <a class="page-link" href="/recipes?page=<%= i %><%= searchQuery ? `&search=${searchQuery}` : "" %>"><%= i %></a>
++                <a class="page-link" href="<%= pageHref(i) %>"><%= i %></a>
+@@ -73 +79 @@
+-            <a class="page-link" href="<%= page < totalPages ? `/recipes?page=${Number(page) + 1}${searchQuery ? `&search=${searchQuery}` : ''}` : '#' %>" aria-label="Next">
++            <a class="page-link" href="<%= page < totalPages ? pageHref(Number(page) + 1) : '#' %>" aria-label="Next">
+diff --git a/views/pages/signup.ejs b/views/pages/signup.ejs
+index 9d93ec0..32d2e56 100644
+--- a/views/pages/signup.ejs
++++ b/views/pages/signup.ejs
+@@ -8 +7,0 @@
+-  <link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/css/bootstrap.min.css" rel="stylesheet">
+@@ -28 +27 @@
+-            <form action="/auth/signup" method="POST">
++            <form action="<%= prefix %>/auth/signup" method="POST">
+@@ -55 +54 @@
+-                <p class="mb-0 small">Already have an account? <a href="/auth/login" class="text-decoration-none">Sign In</a></p>
++                <p class="mb-0 small">Already have an account? <a href="<%= prefix %>/auth/login" class="text-decoration-none">Sign In</a></p>
+@@ -64 +62,0 @@
+-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/js/bootstrap.bundle.min.js"></script>
+@@ -66 +64 @@
+-  <script>
++  <script nonce="<%= nonce %>">
+diff --git a/views/partials/head.ejs b/views/partials/head.ejs
+index 6c6a008..f846d32 100644
+--- a/views/partials/head.ejs
++++ b/views/partials/head.ejs
+@@ -5,3 +5,2 @@
+-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+-<link rel="stylesheet" href="/css/layout.css">
+-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
+\ No newline at end of file
++<link rel="stylesheet" href="<%= prefix %>/css/<%= currentPage === "pages/recipes.ejs" ? "recipes-page.css" : "site.css" %>">
++<script src="<%= prefix %>/js/bootstrap.bundle.min.js" defer></script>
+\ No newline at end of file
+diff --git a/views/partials/navbar.ejs b/views/partials/navbar.ejs
+index 09d1d5d..9e89aea 100644
+--- a/views/partials/navbar.ejs
++++ b/views/partials/navbar.ejs
+@@ -4 +4 @@
+-    <a class="navbar-brand" href="/">Recipe App</a>
++    <a class="navbar-brand" href="<%= prefix %>">Recipe App</a>
+@@ -10 +10 @@
+-        <li class="nav-item"><a class="nav-link" href="/recipes">Recipes</a></li>
++        <li class="nav-item"><a class="nav-link" href="<%= prefix %>/recipes">Recipes</a></li>
+@@ -13,2 +13,2 @@
+-        <li class="nav-item"><a class="nav-link" href="/auth/login">Login</a></li>
+-        <li class="nav-item"><a class="nav-link" href="/auth/signup">Sign up</a></li>
++        <li class="nav-item"><a class="nav-link" href="<%= prefix %>/auth/login">Login</a></li>
++        <li class="nav-item"><a class="nav-link" href="<%= prefix %>/auth/signup">Sign up</a></li>
+@@ -18 +18 @@
+-          <form action="/auth/logout" method="POST" class="d-inline">
++          <form action="<%= prefix %>/auth/logout" method="POST" class="d-inline">
+diff --git a/views/partials/recipe-card.ejs b/views/partials/recipe-card.ejs
+index 68408d7..393f0cf 100644
+--- a/views/partials/recipe-card.ejs
++++ b/views/partials/recipe-card.ejs
+@@ -28 +28 @@
+-                        <a href="/recipes/<%= recipe._id %>" class="me-2 btn btn-sm btn-outline-primary rounded-pill px-3">View</a>
++                        <a href="<%= prefix %>/recipes/<%= recipe._id %>" class="me-2 btn btn-sm btn-outline-primary rounded-pill px-3">View</a>
+@@ -32 +32 @@
+-                            <a href="/recipes/<%= recipe._id %>/edit" class="me-2 btn btn-sm btn-outline-secondary rounded-pill px-3">Edit</a>
++                            <a href="<%= prefix %>/recipes/<%= recipe._id %>/edit" class="me-2 btn btn-sm btn-outline-secondary rounded-pill px-3">Edit</a>
+diff --git a/views/partials/recipe-form.ejs b/views/partials/recipe-form.ejs
+index 207e165..d33e9eb 100644
+--- a/views/partials/recipe-form.ejs
++++ b/views/partials/recipe-form.ejs
+@@ -71 +71 @@
+-    <input type="url" class="form-control" id="image" name="image" placeholder="Enter image URL" required>
++    <input type="url" class="form-control" id="image" name="image" placeholder="Enter image URL">
+@@ -78 +78 @@
+-    <a href="<%= recipe._id ? `/recipes/${recipe._id}` : '/recipes' %>" class="btn btn-outline-secondary rounded-pill px-4">Cancel</a>
++    <a href="<%= recipe._id ? `${prefix}/recipes/${recipe._id}` : prefix + '/recipes' %>" class="btn btn-outline-secondary rounded-pill px-4">Cancel</a>
+@@ -83 +83 @@
+-<script>
++<script nonce="<%= nonce %>">

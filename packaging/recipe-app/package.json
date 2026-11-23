@@ -1,0 +1,18 @@
+{
+  "name": "phm-recipe-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "license": "ISC",
+  "dependencies": {
+    "bcrypt": "npm:bcryptjs@3.0.3",
+    "bootstrap": "5.3.8",
+    "connect-mongo": "6.0.0",
+    "ejs": "3.1.10",
+    "express": "4.22.3",
+    "express-session": "1.18.2",
+    "express-validator": "7.3.1",
+    "mongodb": "6.21.0",
+    "mongoose": "8.24.10"
+  }
+}

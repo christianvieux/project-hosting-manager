@@ -15,6 +15,9 @@ The local runtime manages Docker resources independently of the CLI.
 
 ## Local development
 
+See [Recipe local acceptance](packaging/recipe-app/README.md) to build and
+test the pinned Recipe application with disposable MongoDB.
+
 With Node.js 24, run:
 
 ```sh
