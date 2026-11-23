@@ -20,7 +20,7 @@ const nodeStatements = [
   },
   {
     Effect: 'Allow', Action: 's3:GetObject', Resource: object,
-    Condition: { ArnEquals: source, StringEquals: { 'aws:ResourceAccount': account } },
+    Condition: { StringEquals: { 'aws:ResourceAccount': account } },
   },
 ];
 const statements = {

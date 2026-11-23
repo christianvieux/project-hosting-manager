@@ -18,12 +18,12 @@
 The regional HTTP API and ACM certificate keep
 `https://phm-demo.christianvieuxdev.com/` available while EC2 is stopped.
 The launcher routes activation and shutdown to a controller Lambda. A VPC
-Lambda proxies only the harmless fixture under `/app`. It uses a private
+Lambda proxies the selected host service under `/app`. It uses a private
 subnet and a free DynamoDB gateway endpoint. The single Ubuntu 24.04
 `t3.micro` has no internet ingress. Its auto-assigned public IPv4 is released
 when stopped and supplies egress for bootstrap and optional Session Manager
-access. EC2 and the proxy share an AZ. The host artifact lives in a private S3
-bucket and the instance role can read only its exact object.
+access. EC2 and the proxy share an AZ. The host bootstrap and company image
+live in a private S3 bucket. The instance role reads their exact objects.
 
 API Gateway payload v2 carries POST bodies, ordinary Authorization headers and
 cookies to the proxy. The proxy returns separate Set-Cookie values, limits
@@ -227,27 +227,14 @@ The lease row is a mutable snapshot. Manual edits can change accounting and
 bypass the daily cap. Use logs and CloudTrail for correlation and avoid
 editing the item as a troubleshooting shortcut.
 
-## Private application smoke and future projects
-
-`company-website` remains blocked from public deployment. For an approved
-private smoke test, locally build its pinned image with
-`npm run phm -- build company-website`, prepare with `node infra/prepare.mjs
---include-company`, and set `enable_private_smoke = true` in the reviewed
-plan after separately approving its boundary and role attachment. With the
-instance awake, use a scoped SSM session to run
-`sudo /opt/phm/node /opt/phm/src/cli.ts run company-website`. From a second
-session, forward port 3000 using `AWS-StartPortForwardingSession` and test on
-localhost. The public Lambda forwards only to the fixture on port 8080.
-The operator needs scoped SSM session permissions and the Session Manager
-plugin. The reviewed AMI must have a working agent.
-[SSM port forwarding](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html)
+## Private configuration and future projects
 
 Follow the [local onboarding workflow](../README.md#onboard-a-local-project)
 for additional local projects. The
 [private configuration workflow](../README.md#onboard-an-application-with-private-configuration)
 is a separate local-only path. Its Parameter Store policies are rendered for
-operator profiles and have not been deployed. The AWS prototype has one fixture and one
-shared instance lease. A future multi-project stack needs an explicit
+operator profiles and have not been deployed. The AWS stack has one
+selected application and one shared instance lease. A multi-project stack needs an explicit
 hostname-to-project mapping, per-project leases and quotas, isolated origins,
 and a deployment check that honors each registry entry's public status.
 Multi-service orchestration and durable application volumes need separate
@@ -255,13 +242,14 @@ design.
 
 ## Portfolio deployment status
 
-The public [PHM launcher](https://phm-demo.christianvieuxdev.com/) still
-activates the fixture. The portfolio deployment review left the EC2 host
-stopped and made no AWS changes.
+The [PHM launcher](https://phm-demo.christianvieuxdev.com/) activates the
+existing host. The [company website](https://phm-demo.christianvieuxdev.com/app)
+is public during an active lease. After verification PHM stopped EC2 and
+`/app` returned HTTP 503.
 
 | Application | Status | Deployment requirements |
 | --- | --- | --- |
-| Company website | Local-only, public deployment blocked | Pinned to `0af787fefad659ef3c26ba78394571f0e009c363` in [company-web-site-lab](https://github.com/christianvieux/company-web-site-lab). Uses `PORT` and `NODE_ENV`, with no database, secrets, or persistent volumes. |
+| Company website | Public and verified during an active lease | Pinned to `0af787fefad659ef3c26ba78394571f0e009c363` in [company-web-site-lab](https://github.com/christianvieux/company-web-site-lab). Uses `PORT` and `NODE_ENV`, with no database, secrets, or persistent volumes. The reviewed artifact is approved for this host. Review future releases separately. |
 | Recipe app | Blocked | Upstream reads `MONGODB_URI`, `DATABASE`, `PASSWORD`, `SESSION_SECRET`, and `PORT`. It needs verified replacement credentials, a scoped secret reader, and approved database egress. |
 | Famous Quotes | Blocked | The frontend reads `VITE_API_URL`. The API reads `MONGODB_URI`, `SESSION_SECRET`, `ALLOWED_ORIGINS`, and `PORT`. The pair needs replacement credentials, a production build, and compatible public routes. |
 | Chapterlist and File Sharing | Deployment not attempted | Legacy settings list Python and .NET runtimes. File Sharing also needs separately reviewed access to storage and a database. |
@@ -279,16 +267,29 @@ and detail pages, the navigation stylesheet, 404 responses for unknown
 records, UID 1000, and container removal. The reviewed lockfile returned
 zero findings from `npm audit --omit=dev`.
 
-The live host reads one exact bundle from S3, and its bootstrap imports the
-bundle once. A changed bundle key changes EC2 user data, and the Terraform
-configuration replaces the instance on a user-data change. The current
-deployment also has the optional private SSM smoke attachment disabled.
-A public deployment requires an approved in-place artifact delivery path
-under the existing IAM boundary and a verified routing strategy for the
-company site's navigation and CSS, which use root-relative URLs. The
-prototype currently forwards only the fixture's `/app` paths.
+The pinned SSM document `phm-install-company-website` version 1 downloads
+the separate archive with SHA-256
+`081319fff017b3f9aac854e26c283033534af63be67532c13c24194473574897`.
+It checks the archive and image IDs, then runs the image as UID 1000 with a
+read-only root filesystem and a loopback port. The host adapter listens
+on the private gateway port 8080 and rewrites root-relative navigation and
+CSS URLs to `/app`. The EC2 bootstrap artifact and user data are unchanged.
+The scoped IAM grants and document are described in the [IAM runbook](iam/README.md).
 
-The review added no AWS resources or recurring AWS charges. Rotate the
+Live HTTPS checks covered the homepage, history, staff and project lists
+and detail pages, contact, external links, CSS, missing-record 404s, and
+an unauthenticated activation denied with 403.
+
+To roll back during an authorized PHM session, invoke the same pinned
+SSM document with `Mode=Rollback` on the existing host. Verify command
+success, that `/__phm/status` reports ready, and that `/app` returns
+`PHM routing fixture`. Stop the session through PHM and confirm EC2 is
+stopped. The rollout verified the original fixture before cutover and
+retained its unit, source, and bootstrap object. A live rollback was not
+invoked after the successful rollout.
+
+The rollout retains only the additional application archive in the existing
+S3 bucket and uses the existing on-demand host. Rotate the
 exposed legacy database and session credentials, invalidate affected
 sessions, and revoke the historical File Sharing AWS keys at their issuer.
 

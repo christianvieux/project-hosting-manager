@@ -43,10 +43,13 @@ the workload Terraform state.
 
 ### In-place application delivery authorization
 
-The live host has no SSM policy attachment. The deployment profile was
-denied `ssm:DescribeInstanceInformation` and has no permission to publish a
-runtime boundary version. An account owner must review the boundary and
-confirm the agent's registration prerequisites before a PHM activation.
+The existing host uses `phm-company-website-delivery`, an inline policy
+on the PHM host role. Runtime boundary v3 adds the host-specific SSM
+statements and retains v2 for rollback. The `PHM-Deployment` permission
+set receives the exact Run Command grant through the separately managed
+`/phm/phm-company-website-command` policy. The account owner manages these
+grants outside Terraform. The Terraform-managed inline policy continues
+to grant access to the original bootstrap object.
 
 `in-place-policy.mjs` renders three IAM documents for review. Supply the
 approved account, existing EC2 instance, existing artifact bucket, project
@@ -59,7 +62,8 @@ node infra/iam/in-place-policy.mjs operator "$PHM_ACCOUNT_ID" "$PHM_INSTANCE_ID"
 ```
 
 The host grant covers one EC2 heartbeat and one application object beneath
-`host/apps/<project>/<sha256>.tar.gz`. Append the proposed boundary
+`host/apps/<project>/<sha256>.tar.gz`, conditioned on the bucket owner's account.
+Append the proposed boundary
 statements to the existing boundary. They scope the new SSM actions to the PHM
 host role and source instance. AWS requires a wildcard resource for the
 message channel APIs. The operator grant targets one instance and one
@@ -76,6 +80,14 @@ switching port 8080. Preserve the fixture unit for rollback. If cutover
 fails, stop the candidate service, restore the fixture listener, and verify
 fixture readiness. Test the company site's navigation and CSS under the
 public route before approving public deployment.
+
+The [company delivery renderer](../host/prepare-company-delivery.mjs)
+reproduces `phm-install-company-website` version 1 from the archive,
+pinned image ID, and existing host and bucket coordinates. It reads the
+source revision from the registry and calculates the archive SHA-256.
+Keep the original bootstrap object and the separate inline policy intact
+when reviewing a Terraform plan. A fresh plan after enabling SSM showed
+zero resource changes and zero instance replacements.
 
 From the repository root, render with the approved account and reviewed AMI.
 The file under `infra/iam/` is a template. Paste only the generated

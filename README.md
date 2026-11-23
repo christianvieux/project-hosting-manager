@@ -109,8 +109,7 @@ deployment pending dependency remediation.
    shutdown and container removal. Pin a new revision to update the
    project and retain the earlier image for local rollback.
 
-The AWS stack serves the purpose-built fixture on its private port. A
-local registry entry alone does not publish an application or create DNS.
+A local registry entry alone does not publish an application or create DNS.
 
 ### Onboard an application with private configuration
 
@@ -271,7 +270,8 @@ and shutdown in an approved AWS exercise.
 The Terraform prototype uses API Gateway, Lambda, and one shared EC2 host.
 See the [AWS runbook](infra/README.md) for authentication, costs, deployment,
 smoke testing, verification status, and rollback. The deployed stack serves
-one harmless fixture. Its HTTPS launcher, activation, readiness, `/app`,
-and stop-to-offline flow have been exercised in AWS. The independent watchdog
+the company website under `/app` during an active lease. HTTPS routing,
+application readiness, and the stop-to-offline flow have been exercised in AWS.
+The original fixture remains available for rollback. The independent watchdog
 is configured and still needs a live test. Additional hosted applications
 will need per-project routing, leases, and isolation.
