@@ -1,4 +1,4 @@
-# AWS prototype
+# AWS deployment and recovery
 
 ## Verification status
 
@@ -15,6 +15,9 @@
 - **Independent watchdog** powered off the guest using the installed timer
   and service with a shortened single-boot deadline. The persistent
   65-minute interval stays in place.
+- **SecureString delivery** passed on EC2 with an exact parameter grant and
+  a read-only file backed by memory. Missing or denied parameters prevented
+  the app from starting and left the public route unavailable.
 
 ## Architecture
 
@@ -177,13 +180,19 @@ matches the deployed setting. Keep token material out of terminal output and log
 
 ### Local verification
 
-Local checks use `npm test`, `npm run typecheck`,
-`npm run validate:projects`, `(umask 077; node infra/prepare.mjs)` and
-`terraform -chdir=infra fmt -check -recursive` followed by
-`terraform -chdir=infra init -backend=false` and
-`terraform -chdir=infra validate`. Run `terraform -chdir=infra test` with
-Terraform 1.11 or later to check concurrency, routes and the explicit hostname
-using a mock provider.
+Run the [engine checks](../guides/development.md) first. The mock Terraform
+tests need local bundle files. Build them with Linux x86-64 Node.js 24,
+then set their paths for the test run.
+
+```sh
+node infra/prepare.mjs
+export TF_VAR_bootstrap_bundle_path="$PWD/workspace/artifacts/phm/host.tar.gz"
+export TF_VAR_lambda_bundle_path="$PWD/workspace/artifacts/phm/lambda.zip"
+terraform -chdir=infra init -backend=false
+terraform -chdir=infra validate
+terraform -chdir=infra test
+```
+
 The Lambda adapter uses the AWS SDK v3 included in the managed Node.js 24
 runtime. Verify this adapter on the first deployment and after runtime updates.
 [Node.js Lambda SDK](https://docs.aws.amazon.com/lambda/latest/dg/lambda-nodejs.html)
@@ -230,68 +239,22 @@ The lease row is a mutable snapshot. Manual edits can change accounting and
 bypass the daily cap. Use logs and CloudTrail for correlation and avoid
 editing the item as a troubleshooting shortcut.
 
-## Private configuration and future projects
+## Select an application
 
-Follow the [local onboarding workflow](../guides/development.md#register-an-application)
-for additional local projects. The
-[private configuration workflow](../guides/development.md#legacy-isolated-onboarding)
-is a separate local-only path. Its Parameter Store policies are rendered for
-operator profiles and have not been deployed. The AWS stack has one
-selected application and one shared instance lease. A multi-project stack needs an explicit
-hostname-to-project mapping, per-project leases and quotas, isolated origins,
-and a deployment check that honors each registry entry's public status.
-Multi-service orchestration and durable application volumes need separate
-design.
+Use the [managed publication workflow](../guides/operations.md#publish-a-managed-application)
+to add a Docker release. The catalog can hold several approved releases,
+and only one can claim the shared host at a time. The
+[local onboarding guide](../guides/development.md#register-an-application)
+covers both local runtimes.
 
-## Portfolio deployment status
+## Existing recovery origin
 
-The [PHM launcher](https://phm-demo.christianvieuxdev.com/) activates the
-existing host. The [company website](https://phm-demo.christianvieuxdev.com/app)
-is public during an active lease. After verification PHM stopped EC2 and
-`/app` returned HTTP 503.
-
-See the [handoff](../tracking/handoff.md) and the
-[public release checklist](../guides/public-release-checklist.md) for current
-application readiness and prerequisites.
-
-The company build uses a reviewed npm lockfile under
-`workspace/packaging/company-website/`. It resolves the seven npm findings in the
-upstream lockfile and leaves the pinned repository and original
-`package.json` intact. PHM exports the approved files into its temporary
-build context, then applies the reviewed lockfile before running
-`npm ci --omit=dev --ignore-scripts`. Run `npm run phm -- build company-website`,
-`npm run phm -- run company-website`, and `npm run phm -- status company-website`
-for a local smoke test. Stop with Ctrl-C or `npm run phm -- stop company-website`.
-The local Docker smoke test verified readiness, staff and project list
-and detail pages, the navigation stylesheet, 404 responses for unknown
-records, UID 1000, and container removal. The reviewed lockfile returned
-zero findings from `npm audit --omit=dev`.
-
-The pinned SSM document `phm-install-company-website` version 1 downloads
-the separate archive with SHA-256
-`081319fff017b3f9aac854e26c283033534af63be67532c13c24194473574897`.
-It checks the archive and image IDs, then runs the image as UID 1000 with a
-read-only root filesystem and a loopback port. The host adapter listens
-on the private gateway port 8080 and rewrites root-relative navigation and
-CSS URLs to `/app`. The EC2 bootstrap artifact and user data are unchanged.
-The scoped IAM grants and document are described in the [IAM runbook](iam/README.md).
-
-Live HTTPS checks covered the homepage, history, staff and project lists
-and detail pages, contact, external links, CSS, missing-record 404s, and
-an unauthenticated activation denied with 403.
-
-To roll back during an authorized PHM session, invoke the same pinned
-SSM document with `Mode=Rollback` on the existing host. Verify command
-success, that `/__phm/status` reports ready, and that `/app` returns
-`PHM routing fixture`. Stop the session through PHM and confirm EC2 is
-stopped. The rollout verified the original fixture before cutover and
-retained its unit, source, and bootstrap object. A live rollback was not
-invoked after the successful rollout.
-
-The rollout retains only the additional application archive in the existing
-S3 bucket and uses the existing on-demand host. Rotate the
-exposed legacy database and session credentials, invalidate affected
-sessions, and revoke the historical File Sharing AWS keys at their issuer.
+The existing recovery origin listens on private port 8080. Keep its
+bootstrap object and service in place when rolling out the managed origin.
+The fallback path was checked over HTTPS. The separately pinned SSM
+rollback command remains available through the scoped recovery permissions.
+A live invocation of the legacy rollback command is deferred. Use the
+[standalone engine rollback steps](#deploy-phm-independently) for PHM itself.
 
 ## Cost estimate
 
@@ -316,8 +279,7 @@ two-start limit normally allows up to about 62 scheduled runtime hours in a
 volume and traffic can increase spend independently. Sharing concurrency adds
 no fixed charge. Scheduled readiness normally adds up to five proxy
 invocations per activation, with lease reads and a conditional write.
-TrackFusionWeb, optional
-snapshots and unusual egress are excluded. There is no hard dollar cap.
+Optional snapshots and unusual egress are outside this estimate. There is no hard dollar cap.
 [EC2](https://aws.amazon.com/ec2/instance-types/t3/)
 [IPv4](https://aws.amazon.com/vpc/pricing/)
 [EBS](https://aws.amazon.com/ebs/pricing/)
