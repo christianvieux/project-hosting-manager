@@ -1,6 +1,6 @@
 # PHM Console
 
-Start PHM Console from a local checkout on Linux or WSL with Node.js 24.
+Start PHM Console from the repository root on Linux or WSL with Node.js 24.
 
 ```sh
 npm run console -- init
@@ -10,9 +10,9 @@ npm run console
 Initialize the password once per workspace. Type it twice at the hidden
 terminal prompts, then open [http://phm.localhost:4427/](http://phm.localhost:4427/).
 Use the exact URL in a browser on the same computer. `PHM_CONSOLE_PORT` changes
-the port. Set `PHM_HOME` to an absolute workspace path before initialization
-and use the same value at launch. A standalone workspace can live outside
-the checkout.
+the port. The Console uses this checkout's ignored `workspace/` by default.
+To choose another workspace, set `PHM_HOME` to an absolute path before
+initialization and use the same value at launch.
 
 The console binds to IPv4 loopback. One password grants operator access
 to the selected workspace and the configured AWS identity. Sessions use
@@ -24,9 +24,19 @@ in a private terminal. The workspace's Console files are owner-controlled.
 
 ## Work with a local app
 
+Choose **Local** for contracts, runtime controls, diagnostics, and workspace
+settings. Choose **AWS** for published releases, production status, and
+connection settings.
+
 - In **Contract editor**, create a version 1 contract or import JSON. Use
   **Preview and edit JSON** to work directly with the schema and **Export JSON**
-  for a portable copy. The validator points to the first failing field.
+  for a portable copy. Switch freely between the form and JSON even while a
+  draft fails validation. Malformed text stays in the JSON editor and the form
+  shows the last parsed contract object. If you edit both drafts, choose
+  which one to keep before saving. The validator points to the first failing
+  field. Required and optional indicators show which inputs depend on your
+  runtime. For a source pin, copy the full commit SHA from GitHub or run
+  `git rev-parse HEAD` in the reviewed source checkout.
 - Place a reviewed native entry under `workspace/packaging/`. **Calculate
   entry digest** reads the SHA-256 from that file. For Docker, prepare or load
   the reviewed image before starting.
@@ -35,19 +45,37 @@ in a private terminal. The workspace's Console files are owner-controlled.
   action to permit startup. Approval binds the saved bytes and verifies the
   referenced native file. An earlier approved fingerprint can be inspected
   or restored from **Applications**.
-- Start locally, open the loopback URL, and review readiness and logs in
-  **Diagnostics**. Stop it through **Applications**. Compatibility registry
-  entries continue to use the [legacy CLI workflow](development.md#legacy-isolated-onboarding).
+- Use **Applications** to start, stop, or restart an approved application.
+  The controls follow the runtime's state, including changes made from a
+  terminal. Open the loopback URL when the app is ready and use
+  **Diagnostics** for health checks and logs. Compatibility registry status
+  is visible in the Console. Manage supervised compatibility sessions
+  with the [legacy CLI workflow](development.md#legacy-isolated-onboarding).
 
-The **Activity** panel tracks operations across browser refreshes and records
-interrupted console operations. Check the relevant status before repeating an
+### Read readiness and diagnostics
+
+**Starting** means PHM is still waiting for the first successful health
+check. **Ready** means the configured endpoint returned the expected HTTP
+status. A later health failure is **Unhealthy**. A startup timeout or failed
+process is **Failed**. **Stopping** and **Stopped** describe shutdown.
+Use **Check health** to refresh the result and check its timestamp.
+
+Open an app's **Diagnostics** from its details to see the configured
+health route, current state, latest result, and available operation links.
+For runtimes with restricted logs, the Console displays the appropriate
+local operator command. Docker removes some runtime logs when a container
+exits.
+
+Each environment's **Activity** page tracks its operations across browser
+refreshes and records interrupted console operations. Notifications link to
+the specific operation and to the app URL when the runtime is ready. Check the relevant status before repeating an
 interrupted publication or activation. CLI operations can also change the
 workspace. Reopen the application's saved contract if the Console reports a
 fingerprint conflict.
 
 ## Connect to an installed AWS stack
 
-Use the authorized AWS CLI profile for the deployed account. **Settings**
+Use the authorized AWS CLI profile for the deployed account. **AWS → Settings**
 stores non-secret installation values under `state/console/` in the ignored
 workspace. Settings take effect after a restart. Launch environment values
 take precedence over saved settings.
@@ -63,8 +91,10 @@ take precedence over saved settings.
 | Project domain | `PHM_PROJECT_DOMAIN` | `projects.example.com` |
 
 Choose **Check production** to verify identity, the managed catalog, and the
-host and lease state. An unavailable value means the read could not be
-confirmed. For an expired IAM Identity Center session, run
+host and lease state. Authentication, catalog reads, lease reads, and launcher
+access are reported separately. Publish requires catalog read access and a
+configured artifact bucket. AWS still checks write permissions on the
+actual operation. For an expired IAM Identity Center session, run
 `aws sso login --profile phm-operator` and check again. Catalog and lease status
 require `dynamodb:GetItem` scoped to the corresponding rows. Host state requires
 `ec2:DescribeInstances`. Publication requires separate, scoped writes.
@@ -78,18 +108,18 @@ only to the exact configured launcher origin.
 
 ## Publish a release
 
-1. In **Deployment**, select a registered Docker application. Review
+1. In **AWS → Deployment**, select a registered Docker application. Review
    its source, Dockerfile, and image and test it locally.
 2. Export the single-platform release to `workspace/artifacts/`.
    **Calculate and verify archive metadata** fills in the size, archive
    and OCI manifest digests, and image identity. If the app declares
-   required production settings, fill those in the **Contract editor** and
+   required production settings, fill those in the **Release contract** and
    use **Verify archive and fill metadata** there.
 3. Save and approve the final contract. In **Deployment**, supply the
    workspace-relative archive path and confirm publication. Enable visitor
    access only for intentionally public releases. The operator needs to add
    or confirm the project's DNS record separately.
-4. Use **Applications** to check the published fingerprint and URL, activate,
+4. Use **AWS → Applications** to check the published fingerprint and URL, activate,
    and request shutdown. Use **Overview** to verify availability, the
    active lease, and shutdown deadlines. Confirm manual unpublication
    separately. It removes future selection and visitor access, while the
@@ -106,10 +136,11 @@ the operator's environment can satisfy the same names on the command line.
 Production values come from `release.production.settings` in the approved
 contract. Use harmless values in both places, such as `APP_MODE=demo`.
 
-Declare a secret reference in the editor and enter the actual value in
-**Applications**. Enable the reference's local file flag to use
-`secrets/<id>/<NAME>` with mode `0600`. For AWS, select **AWS Parameter
-Store** and an authorized writer profile with CLI history disabled. The
+Declare a secret reference in the editor. Enable the local file flag to set
+its value under **Local → Applications**, using
+`secrets/<id>/<NAME>` with mode `0600`. For AWS, use **Production secrets**
+under **AWS → Deployment** and an authorized writer profile with CLI history
+disabled. The
 production runtime supplies references as `<NAME>_FILE` in the container.
 The app should read that file. To rotate a value, select the replacement
 option, confirm the write, then start a fresh session with the updated value.

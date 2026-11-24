@@ -22,14 +22,15 @@ npm run console
 ```
 
 Set a password of at least 14 characters when prompted. Open
-[PHM Console](http://phm.localhost:4427/) and sign in. In **Contract editor**,
+[PHM Console](http://phm.localhost:4427/) and sign in. In **Local → Contract editor**,
 import `workspace/packaging/hello/contract.native.json`, validate it, and
 choose **Register application**. In **Applications**, review the contract and
 the example source, approve it, and choose **Start locally**.
 
 Open [the hello app](http://127.0.0.1:4329/). Expect `Hello from PHM.`
-Use **Diagnostics** to check health and logs and **Applications** to stop it.
-The example needs no AWS account, Docker, or private configuration.
+Use the app’s **Diagnostics** to see the health check and available logs.
+**Starting** means PHM is still waiting for readiness. Stop the app from
+**Applications** when you finish. The example needs no AWS account, Docker, or private configuration.
 [Example source](examples/hello/)
 
 ## Where PHM runs
@@ -59,7 +60,7 @@ aws sso login --profile phm-operator
 aws sts get-caller-identity --profile phm-operator --region us-east-1
 ```
 
-In **Settings**, enter the profile, region, artifact bucket, lease table,
+In **AWS → Settings**, enter the profile, region, artifact bucket, lease table,
 instance ID, and deployed launcher URL. Save and restart the console, then
 choose **Check production**. Role permissions determine which reads and
 mutations succeed. Set up the local activation file only if you will start
@@ -73,7 +74,7 @@ or stop production from the console. [Console setup](guides/console.md#connect-t
    fingerprint. Editing the saved contract changes what PHM will approve.
 3. Start locally and check the real URL, health response, and diagnostics.
 4. For AWS, export the reviewed image, verify its archive metadata, and
-   approve the final contract. Publish it from **Deployment**.
+   approve the final contract. Publish it from **AWS → Deployment**.
 5. Confirm activation or configure the optional visitor URL. Check readiness
    and stop the session from **Applications** when finished.
 

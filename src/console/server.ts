@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { idPattern, shaPattern } from '../catalog.ts';
+import { setTimeout as pause } from 'node:timers/promises';
+import { checkedEntry, idPattern, requireApproval, shaPattern } from '../catalog.ts';
 import { publishRelease, unpublishRelease } from '../publication.ts';
 import { createParameterStore, validSecret } from '../secrets.ts';
 import { createSessions, initializePassword, passwordVerifier } from './auth.ts';
@@ -13,6 +14,7 @@ import { ConsoleError, input, message, object } from './files.ts';
 import { createJobs } from './jobs.ts';
 import { production } from '../production.ts';
 import { installation } from './settings.ts';
+import { diagnosticReport, recordStatus, runtimeInventory } from './runtime.ts';
 
 const hostname = 'phm.localhost';
 const maxBody = 128 * 1024;
@@ -69,6 +71,8 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
   const config = await installation();
   const aws = production(config.settings, config.trustedLauncher);
   const jobs = await createJobs();
+  let runtimeCheck: ReturnType<typeof runtimeInventory> | undefined;
+  const checkRuntime = () => runtimeCheck ??= runtimeInventory().finally(() => { runtimeCheck = undefined; });
   const staticFiles = new Map(await Promise.all(Object.entries(assets).map(async ([path, [file, mime]]) =>
     [path, { mime, contents: await readFile(new URL('./web/' + file, import.meta.url)) }] as const)));
 
@@ -113,22 +117,13 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     }
     if (path === '/api/activity' && method === 'POST') return send(response, {});
     if (path === '/api/apps' && method === 'GET') return send(response, await localInventory());
-    if (path === '/api/health' && method === 'GET') {
-      const { apps } = await localInventory();
-      const checks = [];
-      for (let start = 0; start < apps.length; start += 4) {
-        checks.push(...await Promise.all(apps.slice(start, start + 4).map(async ({ id }) => {
-          try {
-            const record = await current(id);
-            const result = safeOutput(await runLocal(record, 'status'), 'status', record);
-            return { id, detail: result };
-          } catch (error) { return { id, error: message(error) }; }
-        })));
-      }
-      return send(response, { checks, checkedAt: Date.now() });
-    }
+    if (path === '/api/health' && method === 'GET') return send(response, await checkRuntime());
+    const diagnostics = /^\/api\/diagnostics\/([a-z0-9-]+)$/.exec(path);
+    if (diagnostics && method === 'GET') return send(response, await diagnosticReport(applicationId(diagnostics[1])));
     if (path === '/api/jobs' && method === 'GET') return send(response, jobs.list());
-    if (path === '/api/production' && method === 'GET') return send(response, await aws.status());
+    if (path === '/api/production' && method === 'GET') {
+      return send(response, { ...await aws.status(), bucketConfigured: Boolean(config.settings.bucket) });
+    }
     if (path === '/api/settings' && method === 'GET') return send(response, await config.read());
     if (path === '/api/settings' && method === 'POST') {
       await config.save(await jsonBody(request));
@@ -163,7 +158,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
         confirm(body.confirmation, id ?? 'shutdown');
         return send(response, await jobs.start(['production', ...(id ? [id] : [])], operation, id, async () => {
           if (operation === 'unpublish') {
-            await aws.identity();
+            await aws.catalogAccess();
             const removed = await unpublishRelease(id!);
             return removed ? 'Production catalog updated. An existing lease must be stopped separately.'
               : 'The application was already absent from the production catalog.';
@@ -175,7 +170,10 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
       input(typeof body.fingerprint === 'string', 'Reopen the saved contract to select its reviewed fingerprint.');
       if (operation === 'status' || operation === 'doctor' || operation === 'logs') {
         const record = await current(id, body.fingerprint);
-        return send(response, { detail: safeOutput(await runLocal(record, operation), operation, record) });
+        if (operation === 'status') return send(response, await recordStatus(record));
+        const detail = safeOutput(await runLocal(record, operation), operation, record);
+        const runtime = operation === 'doctor' ? await recordStatus(record) : undefined;
+        return send(response, { detail, url: runtime?.url });
       }
       if (operation === 'environment' || operation === 'local-secret' || operation === 'aws-secret') {
         return send(response, await jobs.exclusive([id], async () => {
@@ -196,7 +194,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
         }));
       }
       if (operation === 'approve' || operation === 'restore' || operation === 'publish' || operation === 'build'
-          || operation === 'start' || operation === 'stop') {
+          || operation === 'start' || operation === 'stop' || operation === 'restart') {
         if (operation !== 'start') confirm(body.confirmation, id);
         return send(response, await jobs.start([id, ...(operation === 'publish' ? ['production'] : [])], operation, id, async () => {
           const record = await current(id, body.fingerprint);
@@ -209,14 +207,36 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
             return 'Restored approved bytes to the local registry. Reopen the contract to review its production settings.';
           }
           if (operation === 'publish') {
-            await aws.identity();
+            await aws.catalogAccess();
             const { path } = await archivePath(body.archive);
             await publishRelease(id, path, body.public === true, record.fingerprint);
             return 'Published the approved release to the production catalog.';
           }
           if (operation === 'build') input(record.contract.runtime.mode === 'docker' && record.contract.runtime.driver,
             'Prepare the reviewed Dockerfile or native application from your terminal. This contract has no Docker build driver.');
-          return safeOutput(await runLocal(record, operation), operation, record);
+          if (operation === 'build') return safeOutput(await runLocal(record, operation), operation, record);
+          const { state, detail, startedAt } = await recordStatus(record);
+          if (state === 'unknown' || state === 'starting' || state === 'stopping') {
+            throw new ConsoleError(409, detail + ' Refresh local status before retrying.');
+          }
+          const active = state === 'ready' || state === 'unhealthy' || state === 'failed' && startedAt !== undefined;
+          if (operation === 'start' && active || operation !== 'start' && !active) {
+            throw new ConsoleError(409, 'The application state changed. Refresh local status before retrying.');
+          }
+          if (operation === 'restart') {
+            await requireApproval(record);
+            if (record.contract.runtime.driver) await checkedEntry(record.contract);
+            await runLocal(record, 'stop');
+          }
+          if (operation === 'stop') return safeOutput(await runLocal(record, 'stop'), 'stop', record);
+          await runLocal(record, 'start');
+          let started = await recordStatus(record);
+          for (let attempt = 0; started.state === 'starting' && attempt < 4; attempt++) {
+            await pause(200);
+            started = await recordStatus(record);
+          }
+          if (started.state !== 'ready' || !started.url) throw new ConsoleError(409, started.detail);
+          return 'Ready at ' + started.url;
         }), 202);
       }
       throw new ConsoleError(400, 'Unsupported Console operation.');

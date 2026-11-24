@@ -3,9 +3,14 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { Contract } from './catalog.ts';
 import type { DockerCommand } from './docker.ts';
 
+const probeTimeoutMs = 1200;
+const startupAttempts = 30;
+const startupIntervalMs = 300;
+export const contractStartupBudgetMs = startupAttempts * (probeTimeoutMs + startupIntervalMs);
+
 export async function probeContract(contract: Contract, socketPath?: string, signal?: AbortSignal) {
   const { port, health } = contract.services[0];
-  const deadline = AbortSignal.timeout(1200);
+  const deadline = AbortSignal.timeout(probeTimeoutMs);
   return new Promise<string>(resolve => {
     const probe = request({
       ...(socketPath ? { socketPath } : { host: '127.0.0.1', port }),
@@ -20,9 +25,9 @@ export async function probeContract(contract: Contract, socketPath?: string, sig
 }
 
 export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true) {
-  for (let attempt = 0; attempt < 30 && await alive(); attempt++) {
+  for (let attempt = 0; attempt < startupAttempts && await alive(); attempt++) {
     if (await readiness() === 'ready' && await alive()) return;
-    await pause(300);
+    await pause(startupIntervalMs);
   }
   throw new Error('Application failed its startup health check.');
 }

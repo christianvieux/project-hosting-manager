@@ -45,7 +45,7 @@ async function contractFolder() {
   return workspacePath(member(catalogDirectory()));
 }
 
-async function legacyApps() {
+export async function legacyApps() {
   const directory = await workspacePath(member(projectDirectory()));
   const files = await readdir(directory).catch(missing);
   if (!files) return [];
@@ -68,12 +68,13 @@ export async function localInventory() {
     }
   }));
   const legacy = await legacyApps().then(projects => ({
-    apps: projects.map(({ id, localApplication, deployment }) => ({ id, onboarding: Boolean(localApplication), access: deployment.public })),
+    apps: projects.filter(project => !apps.some(app => app.id === project.id))
+      .map(({ id, localApplication, deployment }) => ({ id, onboarding: Boolean(localApplication), access: deployment.public })),
   })).catch(error => ({ error: message(error) }));
   return { apps, legacy };
 }
 
-function localUrl(contract: Contract) {
+export function localUrl(contract: Contract) {
   return 'http://127.0.0.1:' + contract.services[0].port + contract.routing.path;
 }
 
@@ -233,10 +234,20 @@ export async function archiveMetadata(value: unknown, candidate: unknown) {
   const localImage = service.image === image || service.image === configId ? service.image : image;
   const contract = contractInput({ ...raw,
     services: [{ ...service, image: localImage }],
-    release: { archiveSha256, bytes, production: { manifestSha256: image.slice(7), settings: production.settings ?? {} } },
+    release: { ...previous, archiveSha256, bytes,
+      production: { ...production, manifestSha256: image.slice(7), settings: production.settings ?? {} } },
   });
   await verifyProductionArchive(path, contract);
   return { services: contract.services, release: contract.release };
+}
+
+export function localLogRestriction(contract: Contract) {
+  if (contract.runtime.mode === 'docker' && contract.runtime.driver) {
+    return 'This reviewed Docker driver handles its own logs. Use its local operator diagnostics to view them.';
+  }
+  if (contract.environment.secrets.length || contract.environment.required.length) {
+    return 'This runtime can contain private configuration. A local operator can inspect its logs using the approved terminal workflow.';
+  }
 }
 
 export async function runLocal(record: RecordEntry, operation: Parameters<typeof portable>[1]) {
@@ -248,10 +259,8 @@ export async function runLocal(record: RecordEntry, operation: Parameters<typeof
   for (const { name, local } of contract.environment.secrets) {
     if (local) await workspacePath('secrets/' + contract.id + '/' + name);
   }
-  if (operation === 'logs' && (contract.environment.secrets.length || contract.environment.required.length
-      || contract.runtime.mode === 'docker' && contract.runtime.driver)) {
-    throw new ConsoleError(403, 'Logs for apps with private references, environment settings, or Docker drivers require local operator access. Use the health and startup diagnostics here.');
-  }
+  const restriction = operation === 'logs' && localLogRestriction(contract);
+  if (restriction) throw new ConsoleError(403, restriction);
   return portable(record, operation, { settings: await settings(contract), consoleLogs: true });
 }
 

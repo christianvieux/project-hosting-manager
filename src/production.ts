@@ -84,7 +84,17 @@ async function dailyLimit(response: Response) {
 
 export function production(settings: ProductionSettings, trustedLauncher: string, run = checkedAws, request = fetch) {
   const activationFile = process.env.PHM_ACTIVATION_TOKEN_FILE;
-  const configured = Boolean(activationFile && trustedLauncher);
+  async function activationToken() {
+    if (!activationFile || !trustedLauncher) throw new OperationError(400,
+      'Configure PHM_LAUNCHER_URL and an owner-only PHM_ACTIVATION_TOKEN_FILE in the terminal, then restart.');
+    const info = await lstat(activationFile).catch(() => undefined);
+    if (!info?.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) || info.size > 66) {
+      throw new OperationError(400, 'The configured activation token file must be an owner-only regular file.');
+    }
+    const token = (await readFile(activationFile, 'utf8')).trim();
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new OperationError(400, 'The configured activation token file is invalid.');
+    return token;
+  }
   const invoke = (args: string[]) => run([...args, '--profile', settings.profile]);
   const identity = async () => {
     if (!settings.profile) throw new OperationError(400, 'Select an AWS CLI profile in Settings and restart the Console.');
@@ -98,19 +108,26 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       return { error: error instanceof OperationError ? error.message : 'AWS returned invalid PHM data. Check the installed controller and table.' };
     }
   }
+  const catalogEntries = async () => {
+    const { item } = await readRuntimeRow(catalogKey, invoke);
+    return [...loadReleaseCatalog(item?.catalog.S, true)].map(([id, target]) => ({
+      ...target.release, id, public: target.public === true,
+      url: target.public && settings.projectDomain ? `https://${id}.${settings.projectDomain}/` : undefined,
+    }));
+  };
+  async function catalogAccess() {
+    await identity();
+    if (!settings.table) throw new OperationError(400, 'Set the lease table in AWS Settings and restart the Console.');
+    return catalogEntries();
+  }
+
   async function status() {
     const checkedAt = Date.now();
     const connection = await read(identity);
-    if (!connection.value) return { checkedAt, connection, configured };
+    if (!connection.value) return { checkedAt, connection, configured: false };
     const unavailable = (label: string) => ({ error: 'Set the ' + label + ' in Settings and restart the Console.' });
-    const [catalog, lease, host] = await Promise.all([
-      settings.table ? read(async () => {
-        const { item } = await readRuntimeRow(catalogKey, invoke);
-        return [...loadReleaseCatalog(item?.catalog.S, true)].map(([id, target]) => ({
-          ...target.release, id, public: target.public === true,
-          url: target.public && settings.projectDomain ? `https://${id}.${settings.projectDomain}/` : undefined,
-        }));
-      }) : unavailable('lease table'),
+    const [catalog, lease, host, controlAccess] = await Promise.all([
+      settings.table ? read(catalogEntries) : unavailable('lease table'),
       settings.table ? read(async () => {
         const { item } = await readRuntimeRow('host', invoke);
         return viewLease(item?.lease.S, Date.now());
@@ -121,21 +138,16 @@ export function production(settings: ProductionSettings, trustedLauncher: string
         if (!['pending', 'running', 'shutting-down', 'terminated', 'stopping', 'stopped'].includes(state)) throw new Error();
         return state as string;
       }) : unavailable('EC2 instance ID'),
+      read(async () => { await activationToken(); return true; }),
     ]);
-    return { checkedAt, connection, catalog, lease, host, configured, launcher: settings.launcher };
+    return { checkedAt, connection, catalog, lease, host, configured: Boolean(controlAccess.value),
+      controlError: controlAccess.error, launcher: settings.launcher };
   }
   async function control(operation: 'start' | 'stop', id?: string) {
     await identity();
-    if (!configured || !activationFile) throw new OperationError(400,
-      'Configure PHM_LAUNCHER_URL and an owner-only PHM_ACTIVATION_TOKEN_FILE in the terminal, then restart.');
     if (operation === 'start' && (!id || !idPattern.test(id))) throw new OperationError(400, 'Choose a valid application ID.');
+    const token = await activationToken();
     const origin = launcherOrigin(trustedLauncher);
-    const info = await lstat(activationFile).catch(() => undefined);
-    if (!info?.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) || info.size > 66) {
-      throw new OperationError(400, 'The configured activation token file must be an owner-only regular file.');
-    }
-    const token = (await readFile(activationFile, 'utf8')).trim();
-    if (!/^[a-f0-9]{64}$/.test(token)) throw new OperationError(400, 'The configured activation token file is invalid.');
     const response = await request(origin + '/__phm/' + operation, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
       headers: { origin, 'x-phm-activation': token, ...(id && { 'x-phm-project': id }) },
@@ -154,5 +166,5 @@ export function production(settings: ProductionSettings, trustedLauncher: string
     if (response.status === 404) throw new OperationError(404, 'The launcher could not find this published application.');
     throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.');
   }
-  return { status, identity, control, configured };
+  return { status, identity, catalogAccess, control };
 }

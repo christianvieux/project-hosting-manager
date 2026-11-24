@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { OperationError } from '../src/command.ts';
+import type { Contract } from '../src/catalog.ts';
+import { dockerReadiness, ownedDockerStatus } from '../src/console/runtime.ts';
 import { createSessions } from '../src/console/auth.ts';
 import { validateSettings } from '../src/console/settings.ts';
 
@@ -102,6 +105,8 @@ test('Console authenticates admin requests, constrains file access, and keeps se
   }
 
   assert.equal((await api('apps')).status, 401);
+  assert.equal((await api('health')).status, 401);
+  assert.equal((await api('diagnostics/test-app')).status, 401);
   assert.equal((await api('settings')).status, 401);
   assert.equal((await api('operation', { operation: 'start' })).status, 401);
   assert.equal((await api('login', { password }, { origin: 'http://unrelated.example.com' })).status, 403);
@@ -128,6 +133,13 @@ test('Console authenticates admin requests, constrains file access, and keeps se
   assert.equal((await api('validate', { contract: { ...contract, id: '/' } })).data.field, 'id');
   assert.equal((await api('apps', { contract })).status, 200);
   assert.equal((await api('apps', { contract })).status, 409);
+  assert.deepEqual((await api('health')).data.checks, [{
+    id: 'test-app', registry: 'contract', state: 'stopped', detail: 'The native supervisor is stopped.',
+  }]);
+  const report = (await api('diagnostics/test-app')).data;
+  assert.equal(report.runtime.state, 'stopped');
+  assert.deepEqual(report.health, { path: '/health', status: 200 });
+  assert.match(report.restriction, /private configuration/);
   const { data: { fingerprint } } = await api('apps/test-app');
   const operation = { fingerprint, id: contract.id };
   const secret = 'only-from-the-private-write';
@@ -168,6 +180,7 @@ test('production status scopes reads and distinguishes the quota from gateway th
   const token = '5'.repeat(64);
   await writeFile(environment.PHM_ACTIVATION_TOKEN_FILE, token, { mode: 0o600 });
   const calls: string[] = [];
+  let catalogDenied = false;
   async function mockAws(args: string[]) {
     assert.deepEqual(args.slice(-2), ['--profile', 'fixture-profile']);
     calls.push(args[0] + ' ' + args[1]);
@@ -177,6 +190,7 @@ test('production status scopes reads and distinguishes the quota from gateway th
     assert.equal(args[args.indexOf('--table-name') + 1], 'mock-lease');
     assert.ok(args.includes('--consistent-read'));
     assert.ok(['host', 'catalog'].includes(key));
+    if (catalogDenied && key === 'catalog') throw new OperationError(403, 'Catalog access denied.');
     return {};
   }
   let body = '{"code":"DAILY_START_LIMIT"}';
@@ -203,4 +217,57 @@ test('production status scopes reads and distinguishes the quota from gateway th
   await assert.rejects(client.control('start', 'fixture'), /daily startup limit/);
   body = '{"message":"Too Many Requests"}';
   await assert.rejects(client.control('start', 'fixture'), /launcher is throttling/);
+
+  catalogDenied = true;
+  await chmod(environment.PHM_ACTIVATION_TOKEN_FILE, 0o644);
+  const limited = await client.status();
+  assert.deepEqual(limited.connection, { value: 'Authenticated' });
+  assert.deepEqual(limited.catalog, { error: 'Catalog access denied.' });
+  assert.equal(limited.configured, false);
+  assert.match(limited.controlError ?? '', /owner-only regular file/);
+  await assert.rejects(client.catalogAccess(), /Catalog access denied/);
+  await assert.rejects(client.control('start', 'fixture'), /owner-only regular file/);
+});
+
+test('Console checks compatible Docker ownership, exit state, and the registered loopback binding', async () => {
+  const contract: Contract = {
+    version: 1, id: 'fixture', sources: [],
+    runtime: { mode: 'docker', driver: { entry: 'packaging/local.mjs', sha256: 'a'.repeat(64), args: [] } },
+    services: [{ id: 'web', image: 'sha256:' + 'b'.repeat(64), port: 4530, containerPort: 8080,
+      health: { path: '/health', status: 200 }, memoryMiB: 64 }],
+    environment: { required: [], secrets: [] },
+    lifecycle: { idleTimeoutMinutes: 1, maxRuntimeMinutes: 2, stopSeconds: 2 }, routing: { path: '/app', cookies: [] },
+  };
+  const id = 'a'.repeat(64);
+  let details = 'created 0 0001-01-01T00:00:00Z null';
+  const docker = async (args: string[]) => {
+    if (args[0] === 'ps') {
+      assert.ok(args.includes('name=^/phm-local-fixture$'));
+      assert.ok(args.includes('label=org.phm.local=fixture'));
+      return id;
+    }
+    assert.equal(args.at(-1), id);
+    return details;
+  };
+  assert.equal((await ownedDockerStatus(contract, docker))?.state, 'starting');
+  details = 'exited 17 2026-11-24T00:00:00Z null';
+  assert.deepEqual(await ownedDockerStatus(contract, docker), { state: 'failed', detail: 'The Docker container exited with code 17.' });
+  details = 'running 0 2026-11-24T00:00:00Z {"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"4530"}]}';
+  assert.deepEqual(await ownedDockerStatus(contract, docker), { state: 'unhealthy', detail: 'The registered loopback port is not bound by this container.' });
+});
+
+test('Docker initialization uses its startup deadline and later failures stay unhealthy', () => {
+  const failedProbe = { state: 'unhealthy', detail: 'unexpected HTTP 503.' } as const;
+  const passedProbe = { state: 'ready', detail: 'HTTP 200' } as const;
+  const launch = 1000;
+  const budget = 45000;
+  const check = (id: string, sample: typeof failedProbe | typeof passedProbe, now: number, at = launch) =>
+    dockerReadiness('readiness-test', id, at, budget, sample, now);
+  assert.equal(check('one', failedProbe, 2000).state, 'starting');
+  assert.equal(check('one', failedProbe, 45999).deadline, 46000);
+  assert.equal(check('one', failedProbe, 46000).state, 'failed');
+  assert.equal(check('two', passedProbe, 2000).state, 'ready');
+  assert.equal(check('two', failedProbe, 3000).state, 'unhealthy');
+  assert.equal(check('two', failedProbe, 5000, 4500).state, 'starting');
+  assert.equal(check('older', failedProbe, 75000).state, 'unhealthy');
 });

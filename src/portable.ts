@@ -51,16 +51,31 @@ async function assertPortFree(port: number) {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
-async function nativeRequest(contract: Contract, method: 'status' | 'stop'): Promise<boolean> {
+async function nativeMessage(contract: Contract, method: 'status' | 'stop' | 'state'): Promise<string | undefined> {
   const file = join(state(contract), 'control.sock');
   return new Promise(resolve => {
     const socket = connect(file);
     socket.setTimeout(1200, () => socket.destroy());
     socket.once('connect', () => socket.write(method));
-    socket.once('data', chunk => { resolve(chunk.toString() === 'ok'); socket.destroy(); });
-    socket.once('error', () => resolve(false));
-    socket.once('close', () => resolve(false));
+    socket.once('data', chunk => { resolve(chunk.toString()); socket.destroy(); });
+    socket.once('error', () => resolve(undefined));
+    socket.once('close', () => resolve(undefined));
   });
+}
+
+async function nativeRequest(contract: Contract, method: 'status' | 'stop') {
+  return await nativeMessage(contract, method) === 'ok';
+}
+
+export async function nativeProcessState(contract: Contract) {
+  const reply = await nativeMessage(contract, 'state');
+  if (reply === 'running' || reply === 'starting' || reply === 'stopping') return reply;
+  if (reply === 'error' && await nativeRequest(contract, 'status')) return 'running';
+  const lock = await lstat(join(state(contract), 'start')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (lock) return Date.now() - lock.mtimeMs < 60_000 ? 'starting' : 'unknown';
+  return 'stopped';
 }
 
 function terminateGroup(pid: number, signal: NodeJS.Signals) {
@@ -77,11 +92,13 @@ export async function nativeWorker(record: Record, entry: string) {
   const logs = logFile(contract);
   const policy = createLifecyclePolicy(contract.lifecycle, () => performance.now());
   let stop = false;
+  let ready = false;
   const control = createPortServer(socket => {
     socket.setTimeout(1200, () => socket.destroy());
     socket.once('data', chunk => {
       const command = chunk.toString();
-      socket.end(command === 'status' || command === 'stop' ? 'ok' : 'error');
+      socket.end(command === 'state' ? (stop ? 'stopping' : ready ? 'running' : 'starting')
+        : command === 'status' || command === 'stop' ? 'ok' : 'error');
       if (command === 'stop') stop = true;
     });
   });
@@ -117,6 +134,7 @@ export async function nativeWorker(record: Record, entry: string) {
   try {
     await waitForContract(() => probe(contract), () => !exited && !stop);
     policy.markReady();
+    ready = true;
     let failed = 0;
     while (!stop && !exited && policy.nextDeadline().remainingMs > 0) {
       if (await probe(contract) === 'ready') failed = 0;
@@ -187,7 +205,7 @@ export async function portable(record: Record, operation: Operation, {
   if (!contract.runtime.driver) return directDocker(record, operation, settings, consoleLogs);
   const docker = await connectLocalDocker();
   const entry = await approvedEntry(record);
-  const { env, sensitive } = operation === 'start' ? await environment(contract)
+  const { env, sensitive } = operation === 'start' ? await environment(contract, settings)
     : await environment(contract, settings).catch(() => ({ env: {}, sensitive: [] }));
   if (operation === 'logs') {
     const output = await docker(['logs', '--tail', '40', 'phm-local-' + contract.id])
@@ -207,7 +225,7 @@ export async function portable(record: Record, operation: Operation, {
   }
   const [code] = await once(child, 'close');
   const message = redact(output.join('').trim(), sensitive).replace(new RegExp('^' + contract.id + ' '), '');
-  if (code !== 0 && operation !== 'status') {
+  if (code !== 0 && (operation !== 'status' || !/^(?:stopped|stopped or unavailable|not running \(no container\))$/.test(message))) {
     const reported = message.split('\n').find(line => line.startsWith('Error: '));
     throw new Error(reported?.slice(7) || message.split('\n')[0] || 'Docker operation failed.');
   }
