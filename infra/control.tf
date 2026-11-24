@@ -58,6 +58,12 @@ resource "aws_iam_role_policy" "function" {
       for statement in [
         { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = local.proxy_arn },
       ] : statement if each.key == "sweep"
+      ], [
+      for statement in [
+        { Effect    = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.lease.arn,
+          Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["catalog"] } }
+        },
+      ] : statement if each.key == "control" && var.enable_managed_catalog
     ])
   })
 }
@@ -78,7 +84,8 @@ resource "aws_lambda_function" "phm" {
     variables = merge({ TABLE = aws_dynamodb_table.lease.name, PROJECT_HOST = local.host },
       each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
       each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
-    each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {})
+      each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {},
+    each.key == "control" && var.enable_managed_catalog ? { PHM_MANAGED_CATALOG = "1" } : {})
   }
   dynamic "vpc_config" {
     for_each = each.key == "proxy" ? [1] : []

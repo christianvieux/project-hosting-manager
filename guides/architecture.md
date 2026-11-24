@@ -1,0 +1,79 @@
+# Architecture
+
+PHM validates and runs approved application contracts. Local operators choose
+a JSON contract in the workspace. AWS operators use the existing token-gated
+launcher and shared EC2 lease.
+
+| Responsibility | Implementation |
+| --- | --- |
+| Contract validation, registration, and exact-byte approval | [Catalog](../src/catalog.ts) |
+| Local native execution and local Docker | [Local runtime](../src/portable.ts) |
+| Docker construction and HTTP health checks | [Shared runtime](../src/contract-docker.ts) |
+| Production publication and immutable artifacts | [Publisher](../src/publication.ts) and [artifact provider](../src/artifacts.ts) |
+| Production Docker and private origin | [Managed host](../infra/host/managed.ts) |
+| Lease, quota, readiness, and public HTTP forwarding | [Control plane](../infra/runtime/handler.mjs) |
+
+## From Start to an HTTP response
+
+The web launcher stays available while the server is off. API Gateway is
+the HTTPS front door. It calls small AWS-hosted functions, called Lambdas,
+which read the catalog and manage the session. When an operator starts an
+app, the controller writes a lease to DynamoDB. A lease is the record of
+who holds the shared host, which release it can serve, and when the session
+must end. The lease prevents two apps from claiming the same host at once.
+
+EC2 is the virtual machine that runs Docker. It downloads the approved
+image from S3, AWS object storage, and starts the app. A private listener on
+the host accepts requests for the pinned release. The proxy Lambda checks
+the lease and forwards browser traffic to that listener. The one-minute
+sweep checks for expired sessions and asks EC2 to stop when a session ends.
+
+## Contracts and storage
+
+The local catalog lives under `workspace/catalog/`. Reviewed app source,
+packaging, overlays, artifacts, and credentials live under the ignored
+workspace or the configured production provider. Set an absolute `PHM_HOME`
+to use a different workspace. Local native entries run as the current user
+with a digest check, argument array, private stop socket, and bounded logs.
+Docker uses immutable image identities. Existing multi-service or custom
+local drivers continue to run from reviewed workspace code.
+
+For production, the publisher uploads the exact approved contract and
+verified Docker archive to content-addressed keys in the existing private
+S3 bucket. It then conditionally updates a separate `catalog` row in the
+existing DynamoDB table. Activation takes a snapshot of the selected
+contract digest, archive digest, cookie allowance, and lifecycle limits
+in the existing `host` lease row. Publication, unpublication, and rollback
+change future selections. Active sessions keep the original snapshot.
+
+## Production execution
+
+The managed systemd service reads the lease and verifies the exact contract,
+archive, image, and source pin before startup. The shared Docker runtime
+uses a read-only filesystem, UID 1000, resource limits, and a disabled
+container network. A small PHM bridge enters that network namespace to
+connect its loopback app to a private Unix socket. App configuration comes
+from the approved contract. Declared SecureStrings are exposed as read-only
+files backed by host tmpfs. The host role receives app secret access by
+exact parameter ARN when required.
+
+The proxy sends managed requests to the new private origin on port 8081, with
+a release and activation identity. The original 8080 listener, bootstrap,
+Company Website, and fixture recovery procedure remain available. A stopped,
+expired, mismatched, or unhealthy managed session fails closed. Public apps
+serve `/app` on the shared demo hostname. The HTTP proxy bounds request and
+response bodies to 1 MiB and restricts managed cookies to approved names
+and scope. Approved app code shares that browser origin across sessions.
+
+The two-start UTC daily budget, existing boot and stop fences, 20-minute
+idle and 60-minute runtime ceilings, and one-minute sweep apply. Contracts
+can request shorter limits. A separate systemd timer requests guest poweroff
+at 65 minutes from boot. EC2 maps guest poweroff to a stop, and the sweep
+then reconciles the lease. The existing EC2 host and storage services put
+the light-usage cost target near $3 per month.
+
+The managed profile supports one self-contained Linux x86-64 HTTP container.
+Application databases, persistence, outbound access, and app-specific
+network configuration belong to separately reviewed app infrastructure.
+See [operations](operations.md#publish-a-managed-application) for the
+onboarding steps.

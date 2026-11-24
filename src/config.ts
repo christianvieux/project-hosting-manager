@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { projectDirectory } from './paths.ts';
 
 export interface ProjectConfig {
   id: string;
@@ -264,7 +264,7 @@ export function validateProjectConfig(input: unknown, path = 'project'): Project
 }
 
 export async function loadProjects(
-  directory = fileURLToPath(new URL('../projects/', import.meta.url)),
+  directory = projectDirectory(),
 ): Promise<ProjectConfig[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = entries.filter((entry) => entry.name.endsWith('.json'))

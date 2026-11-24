@@ -56,27 +56,10 @@ test('validates a project with multiple services, repositories, and volumes', ()
   assert.deepEqual(validateProjectConfig(input), input);
 });
 
-test('loads the pinned company website with its public deployment block', async () => {
-  const projects = await loadProjects();
-  const company = projects.find(({ id }) => id === 'company-website');
-  assert.ok(company);
-  assert.equal(company.deployment.public, 'blocked');
-  assert.match(company.deployment.reason, /approved in-place host update/);
-  assert.deepEqual(company.lifecycle, { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 });
-  assert.equal(company.services.length, 1);
-  assert.deepEqual(company.services[0], {
-    id: 'web',
-    repository: {
-      url: 'https://github.com/christianvieux/company-web-site-lab',
-      commit: '0af787fefad659ef3c26ba78394571f0e009c363',
-    },
-    runtime: 'nodejs24',
-    startup: ['node', 'server.js'],
-    port: 3000,
-    environment: { NODE_ENV: 'production', PORT: '3000' },
-    health: { ...service.health, path: '/' },
-    volumes: [],
-  });
+test('loads a pinned project from an external directory', async (t) => {
+  const directory = await temporaryRegistry(t);
+  await writeFile(join(directory, 'demo.json'), JSON.stringify(project));
+  assert.deepEqual(await loadProjects(directory), [project]);
 });
 
 test('rejects duplicate project IDs across JSON files', async (t) => {

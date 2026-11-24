@@ -1,12 +1,13 @@
+import { projectFixture } from './project-fixture.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CommandError } from '../src/command.ts';
-import { loadProjects, type ProjectConfig } from '../src/config.ts';
+import type { ProjectConfig } from '../src/config.ts';
 import { DockerTimeoutError } from '../src/docker.ts';
 import { createLocalRuntime, type Readiness } from '../src/local-runtime.ts';
 import { superviseProject } from '../src/supervisor.ts';
 
-const project = (await loadProjects()).find(({ id }) => id === 'company-website');
+const project = structuredClone(projectFixture);
 assert.ok(project);
 project.services[0].health.failureThreshold = 1;
 
@@ -14,10 +15,10 @@ const healthy: Readiness = { ready: true, detail: 'HTTP 200' };
 const unhealthy: Readiness = { ready: false, detail: 'HTTP 503, expected 200' };
 const containerId = 'owned-container-id';
 const imageId = 'owned-image-id';
-const name = 'phm-company-website.web';
+const name = 'phm-demo-website.web';
 const owner = {
   'io.phm.managed': 'local',
-  'io.phm.project': 'company-website',
+  'io.phm.project': 'demo-website',
   'io.phm.service': 'web',
 };
 const source = {
@@ -74,7 +75,7 @@ function fakeDocker() {
         if (fake.createError) throw fake.createError;
         if (fake.createConflict) {
           fake.state = 'running';
-          throw dockerError('Conflict. The container name "/phm-company-website.web" is already in use');
+          throw dockerError('Conflict. The container name "/phm-demo-website.web" is already in use');
         }
         return fake.id;
       case 'container start':
@@ -129,7 +130,7 @@ test('starts a labeled container from an existing image and reuses it on repeate
   }
   assert.deepEqual(create.slice(-2), [imageId, 'server.js']);
   assert.ok(create.includes('NODE_ENV=production'));
-  assert.equal(fake.labels?.['io.phm.project'], 'company-website');
+  assert.equal(fake.labels?.['io.phm.project'], 'demo-website');
 });
 
 test('reports HTTP readiness independently of container state', async () => {
@@ -180,7 +181,7 @@ test('removes an already exited container without sending a stop signal', async 
 test('reports a missing image before creating a container', async () => {
   const { docker, fake, count } = fakeDocker();
   fake.imageLabels = undefined;
-  await assert.rejects(createLocalRuntime(docker).start(project), /Run phm build company-website first/);
+  await assert.rejects(createLocalRuntime(docker).start(project), /Run phm build demo-website first/);
   assert.equal(count('create'), 0);
 });
 
@@ -435,7 +436,7 @@ test('reports an unresolved creation after bounded checks without touching a dif
     fake.labels = { ...owner, 'io.phm.start-attempt': 'replacement', 'io.phm.supervisor': 'replacement' };
   };
   await assert.rejects(runtime.startSupervised(project, new AbortController().signal),
-    /Docker may still create phm-company-website\.web \(io\.phm\.start-attempt=.*\).*No matching container/);
+    /Docker may still create phm-demo-website\.web \(io\.phm\.start-attempt=.*\).*No matching container/);
   assert.equal(count('stop') + count('rm'), 0);
   assert.equal(fake.id, 'replacement-id');
 });

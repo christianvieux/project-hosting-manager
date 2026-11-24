@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { lifecycleDeadline } from '../../src/lifecycle.ts';
+import type { Release } from './releases.ts';
 
 const minute = 60_000;
 const bootLimit = 5 * minute;
 const limits = { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 };
 const stopGrace = minute;
 const dailyStarts = 2;
+const leaseLimits = (lease: Lease) => ({
+  idleTimeoutMinutes: lease.release?.idleTimeoutMinutes ?? limits.idleTimeoutMinutes,
+  maxRuntimeMinutes: lease.release?.maxRuntimeMinutes ?? limits.maxRuntimeMinutes,
+});
 
 export type Lease = {
   version: string;
@@ -15,6 +20,8 @@ export type Lease = {
   startedAt?: number;
   lastActivity?: number;
   releaseAfter?: number;
+  release?: Release;
+  activation?: string;
 };
 
 export interface LeaseStore {
@@ -30,7 +37,7 @@ type Compute = {
 
 export function isLive(lease: Lease | undefined, now: number): lease is Lease & { startedAt: number } {
   return lease?.phase === 'active' && lease.startedAt !== undefined
-    && lifecycleDeadline(limits, lease.startedAt, lease.lastActivity, now).remainingMs > 0
+    && lifecycleDeadline(leaseLimits(lease), lease.startedAt, lease.lastActivity, now).remainingMs > 0
     && (lease.lastActivity !== undefined || now < lease.startedAt + bootLimit);
 }
 
@@ -59,15 +66,17 @@ export function createController(
   }
 
   return {
-    async activate(): Promise<'accepted' | 'busy' | 'daily limit'> {
+    async activate(release?: Release): Promise<'accepted' | 'busy' | 'daily limit'> {
       const previous = await store.read();
       if ((previous && previous.phase !== 'idle') || await compute.state() !== 'stopped') return 'busy';
       const at = now();
       const day = Math.floor(at / (24 * 60 * minute));
       const starts = previous?.day === day ? previous.starts : 0;
       if (starts >= dailyStarts) return 'daily limit';
+      const version = randomUUID();
       const accepted = await store.replace(previous, {
-        phase: 'active', version: randomUUID(), day, starts: starts + 1, startedAt: at,
+        phase: 'active', version, day, starts: starts + 1, startedAt: at,
+        ...(release && { release: { ...release }, activation: version }),
       });
       if (!accepted) return 'busy';
       observe({ event: 'activation_reserved', starts: starts + 1, day });
@@ -104,7 +113,7 @@ export function createController(
       let reason = previous?.phase === 'stopping' ? 'stop_retry' : 'unleased_host';
       if (previous?.phase === 'active' && previous.startedAt !== undefined) {
         reason = previous.lastActivity === undefined ? 'startup_timeout'
-          : lifecycleDeadline(limits, previous.startedAt, previous.lastActivity, at).reason.replaceAll(' ', '_');
+          : lifecycleDeadline(leaseLimits(previous), previous.startedAt, previous.lastActivity, at).reason.replaceAll(' ', '_');
       }
       await stop(previous, state, reason);
     },
@@ -117,4 +126,12 @@ export async function recordReadyOrActivity(store: LeaseStore, lease: Lease, now
     return store.replace(lease, { ...lease, version: randomUUID(), lastActivity: now });
   }
   return true;
+}
+
+export function isSameActivation(current: Lease | undefined, earlier: Lease, now: number): boolean {
+  return isLive(current, now) && current.startedAt === earlier.startedAt
+    && current.activation === earlier.activation
+    && current.release?.project === earlier.release?.project
+    && current.release?.archiveSha256 === earlier.release?.archiveSha256
+    && current.release?.contractSha256 === earlier.release?.contractSha256;
 }

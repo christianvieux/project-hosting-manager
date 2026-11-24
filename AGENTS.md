@@ -1,21 +1,19 @@
 # Working on PHM
 
-PHM is an independent, reusable manager for on-demand application runtimes. See
-[README.md](README.md) for the current scope, architecture, and local commands.
+Start with the [README](README.md). Use the [architecture guide](guides/architecture.md)
+for component boundaries, the [development guide](guides/development.md) for
+local checks, and the [operations guide](guides/operations.md) for deployment
+and recovery. Keep verification and remaining work in the
+[handoff](tracking/handoff.md) and [backlog](tracking/backlog.md).
 
-- Use Node.js 24, strict TypeScript, and native Node APIs. Add a dependency only
-  when it meets a demonstrated need.
-- Keep registry validation, runtime management, deployment packaging, and
-  infrastructure separate. Reference original repositories at pinned commits
-  and preserve their source and history.
-- Add native Node unit tests for configuration behavior changes. Before review,
-  run the type check, unit tests, registry validation, and formatting and Git
-  whitespace checks. Include untracked files in whitespace review.
-- Keep secrets and credentials out of project JSON and Git. Review application
-  sources and configuration before execution. Use argument arrays with shell
-  execution disabled when implementing startup. Honor public deployment blocks.
-- Keep Dockerfiles and reviewed file allowlists under `packaging/<project-id>/`.
-  Export upstream source only into ignored, temporary build workspaces.
-- Local verification is permitted. Obtain explicit approval before staging,
-  committing, pushing, creating a remote, deploying, provisioning cloud or paid
-  resources, or changing DNS.
+- Use Node.js 24, strict TypeScript, and native APIs where practical. Separate
+  validation, execution, and infrastructure. Use argument arrays with shell
+  execution disabled. Pin upstream inputs and preserve their history.
+- Keep application files, runtime state, and credentials out of Git. Only
+  `workspace/README.md` and `workspace/.gitignore` belong in Git under
+  `workspace/`. Review applications before running them and honor release blocks.
+- Add focused native Node tests for configuration behavior changes. Review
+  registry validation, type checking, tests, formatting, and whitespace,
+  including new files, before publishing changes.
+- Obtain explicit authorization before staging, committing, pushing, creating
+  a remote, deploying, provisioning paid or cloud resources, or changing DNS.

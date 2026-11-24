@@ -11,10 +11,11 @@ export class CommandError extends Error {
 }
 
 export function runCommand(
-  executable: 'docker' | 'git',
+  executable: string,
   args: string[],
   env = process.env,
   signal?: AbortSignal,
+  includeStderr = false,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
@@ -23,7 +24,7 @@ export function runCommand(
       if (error) {
         reject(new CommandError(executable, error.code ?? error.signal, stderr));
       } else {
-        resolve(stdout);
+        resolve(includeStderr ? stdout + stderr : stdout);
       }
     });
     function abort() {

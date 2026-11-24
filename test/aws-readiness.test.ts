@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { createReleaseOrigin } from '../infra/host/release-origin.ts';
+import { managedOriginPort } from '../infra/runtime/releases.ts';
 
-test('a scheduled probe records readiness and the proxy serves the real fixture', async t => {
+test('scheduled readiness and proxy requests follow the active release', async t => {
   const ip = '127.0.0.2';
   const host = 'phm-demo.christianvieuxdev.com';
   const fixture = spawn(process.execPath, [fileURLToPath(new URL('../infra/host/fixture.mjs', import.meta.url))], {
@@ -34,18 +38,34 @@ test('a scheduled probe records readiness and the proxy serves the real fixture'
   const dynamodb = 'data:text/javascript,' + encodeURIComponent(`
     export const writes = [];
     export const lease = { phase: 'active', startedAt: Date.now(), version: 'initial' };
-    export class GetItemCommand {}
+    let catalog;
+    export function setCatalog(value) { catalog = value; }
+    export function setLease(value) {
+      for (const key of Object.keys(lease)) delete lease[key];
+      Object.assign(lease, value);
+    }
+    export class GetItemCommand { constructor(input) { this.input = input; } }
     export class PutItemCommand { constructor(input) { this.input = input; } }
     export class DynamoDBClient {
       async send(command) {
-        if (command instanceof GetItemCommand) return { Item: { lease: { S: JSON.stringify(lease) } } };
+        if (command instanceof GetItemCommand) return command.input.Key.pk.S === 'catalog'
+          ? catalog && { Item: { catalog: { S: JSON.stringify(catalog) } } } || {}
+          : { Item: { lease: { S: JSON.stringify(lease) } } };
         writes.push(command.input);
-        Object.assign(lease, JSON.parse(command.input.Item.lease.S));
+        setLease(JSON.parse(command.input.Item.lease.S));
       }
     }
   `);
   const ec2 = 'data:text/javascript,' + encodeURIComponent(`
-    export class EC2Client {}
+    export const starts = [];
+    export class EC2Client {
+      async send(command) {
+        if (command instanceof DescribeInstancesCommand) {
+          return { Reservations: [{ Instances: [{ State: { Name: 'stopped' } }] }] };
+        }
+        starts.push(command);
+      }
+    }
     export class DescribeInstancesCommand {}
     export class StartInstancesCommand {}
     export class StopInstancesCommand {}
@@ -62,7 +82,7 @@ test('a scheduled probe records readiness and the proxy serves the real fixture'
         if (specifier === '@aws-sdk/client-dynamodb') return { url: dynamodb, shortCircuit: true };
         if (specifier === '@aws-sdk/client-ec2') return { url: ec2, shortCircuit: true };
         if (specifier === '@aws-sdk/client-lambda') return { url: lambda, shortCircuit: true };
-        if (specifier === './lease.mjs' || specifier === './routing.mjs') {
+        if (['./lease.mjs', './routing.mjs', './releases.mjs'].includes(specifier)) {
           return nextResolve(specifier.replace(/\.mjs$/, '.ts'), context);
         }
       }
@@ -72,14 +92,21 @@ test('a scheduled probe records readiness and the proxy serves the real fixture'
   const previous = {
     PRIVATE_IP: process.env.PRIVATE_IP, PROJECT_HOST: process.env.PROJECT_HOST,
     PROXY_FUNCTION: process.env.PROXY_FUNCTION,
+    PHM_MANAGED_CATALOG: process.env.PHM_MANAGED_CATALOG, ACTIVATE_HASH: process.env.ACTIVATE_HASH,
   };
+  const release = { project: 'test-managed', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
+    idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, cookies: ['managed.sid'] };
+  const testToken = 'b'.repeat(64);
   let proxy;
   let sweep;
+  let control;
   try {
     process.env.PRIVATE_IP = ip;
     process.env.PROJECT_HOST = host;
     process.env.PROXY_FUNCTION = 'test-proxy';
-    ({ proxy, sweep } = await import(handlerUrl));
+    process.env.ACTIVATE_HASH = createHash('sha256').update(testToken).digest('hex');
+    process.env.PHM_MANAGED_CATALOG = '1';
+    ({ control, proxy, sweep } = await import(handlerUrl));
   } finally {
     hooks.deregister();
     for (const [key, value] of Object.entries(previous)) {
@@ -87,7 +114,7 @@ test('a scheduled probe records readiness and the proxy serves the real fixture'
       else process.env[key] = value;
     }
   }
-  const { writes, lease } = await import(dynamodb);
+  const { writes, lease, setLease, setCatalog } = await import(dynamodb);
   const request = {
     requestContext: { domainName: host, http: { method: 'GET' } },
     rawPath: '/app',
@@ -128,4 +155,72 @@ test('a scheduled probe records readiness and the proxy serves the real fixture'
   const failed = await proxy({ ...request, rawPath: '/__phm/status' });
   assert.deepEqual(JSON.parse(failed.body), { state: 'unavailable' });
   assert.equal(writes.length, 1);
+
+  setLease({ phase: 'idle', version: 'idle', day: 0, starts: 0 });
+  const { project, ...binding } = release;
+  setCatalog({ [project]: binding });
+  const launcher = await control({ ...request, rawPath: '/' });
+  assert.match(launcher.body, /<option value="test-managed">Test Managed<\/option>/);
+  assert.doesNotMatch(launcher.body, /<option value="unpublished">/);
+  const start = (project: string, token: string) => control({
+    requestContext: { domainName: host, http: { method: 'POST' } },
+    rawPath: '/__phm/start',
+    headers: { 'x-phm-project': project, 'x-phm-activation': token, origin: `https://${host}` },
+  });
+  assert.equal((await start(release.project, 'invalid')).statusCode, 403);
+  assert.equal((await start('unpublished', testToken)).statusCode, 404);
+  assert.equal(writes.length, 1);
+  assert.equal((await start(release.project, testToken)).statusCode, 202);
+  assert.deepEqual(lease.release, release);
+  assert.equal(lease.starts, 1);
+  assert.equal((await start('company-website', testToken)).statusCode, 409);
+  assert.equal((await import(ec2)).starts.length, 1);
+  setCatalog(undefined);
+  assert.doesNotMatch((await control({ ...request, rawPath: '/' })).body, /test-managed/);
+
+  let hits = 0;
+  const backend = createServer((req, res) => {
+    hits++;
+    if (req.url === '/app/slow') setLease({ ...lease, phase: 'stopping', version: 'stopping' });
+    res.setHeader('set-cookie', [
+      'managed.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax',
+      'managed.sid=wrong-scope; Path=/; HttpOnly; Secure; SameSite=Lax',
+      'other.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax',
+    ]);
+    res.setHeader('service-worker-allowed', '/');
+    res.end(JSON.stringify({
+      cookie: req.headers.cookie, authorization: req.headers.authorization, release: req.headers['x-phm-release'],
+    }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => { backend.close(); });
+  await once(backend, 'listening');
+  const backendPort = (backend.address() as { port: number }).port;
+  const wrongOrigin = createReleaseOrigin(release, host, backendPort, '11111111-1111-4111-8111-111111111111').listen(managedOriginPort, ip);
+  await once(wrongOrigin, 'listening');
+  try {
+    const wrong = await proxy({ ...request, rawPath: '/__phm/status' });
+    assert.deepEqual(JSON.parse(wrong.body), { state: 'starting' });
+    assert.equal(hits, 0);
+  } finally {
+    wrongOrigin.close();
+    await once(wrongOrigin, 'close');
+  }
+  const origin = createReleaseOrigin(release, host, backendPort, lease.activation).listen(managedOriginPort, ip);
+  t.after(() => { origin.close(); });
+  await once(origin, 'listening');
+  await proxy({ readinessVersion: lease.version });
+  assert.ok(lease.lastActivity);
+  const selectedStatus = await proxy({ ...request, rawPath: '/__phm/status' });
+  assert.deepEqual(JSON.parse(selectedStatus.body), { state: 'ready', project: 'Test Managed' });
+  const managed = await proxy({
+    ...request, cookies: ['managed.sid=fixture', 'other.sid=excluded'],
+    headers: { authorization: 'fixture-only', 'X-PHM-Release': 'wrong-origin', 'x-phm-project': 'company-website' },
+  });
+  assert.equal(managed.statusCode, 200);
+  assert.deepEqual(JSON.parse(Buffer.from(managed.body, 'base64').toString()), { cookie: 'managed.sid=fixture' });
+  assert.deepEqual(managed.cookies, ['managed.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax']);
+  assert.equal(managed.headers['x-phm-release'], undefined);
+  assert.equal(managed.headers['service-worker-allowed'], undefined);
+  assert.equal(managed.headers['content-security-policy'], "worker-src 'none'");
+  assert.equal((await proxy({ ...request, rawPath: '/app/slow' })).statusCode, 503);
 });

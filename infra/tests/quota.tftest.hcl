@@ -10,7 +10,10 @@ mock_provider "aws" {
     defaults = { arn = "arn:aws:dynamodb:us-east-1:123456789012:table/phm-prototype-lease" }
   }
   mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-east-1:123456789012:instance/i-00000000000000000" }
+    defaults = { arn = "arn:aws:ec2:us-east-1:123456789012:instance/i-00000000000000000", id = "i-00000000000000000" }
+  }
+  mock_resource "aws_s3_bucket" {
+    defaults = { arn = "arn:aws:s3:::phm-prototype-artifact-test" }
   }
 }
 
@@ -82,5 +85,47 @@ run "quota_and_throttling" {
       index([for command in local.cloud_config.runcmd : join(" ", command)], "systemctl start --no-block phm-bootstrap.service")
     )
     error_message = "The host watchdog must request an EC2 stop independently of Lambda and before provisioning starts."
+  }
+}
+
+run "managed_runtime_wiring" {
+  command = plan
+  variables {
+    enable_managed_catalog     = true
+    managed_host_bundle_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  override_resource {
+    target          = aws_security_group.host
+    override_during = plan
+    values          = { id = "sg-00000000000000001" }
+  }
+  override_resource {
+    target          = aws_security_group.proxy
+    override_during = plan
+    values          = { id = "sg-00000000000000002" }
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.managed[0].from_port == 8081 &&
+      aws_vpc_security_group_egress_rule.managed[0].to_port == 8081 &&
+      aws_vpc_security_group_ingress_rule.managed[0].referenced_security_group_id == aws_security_group.proxy.id &&
+      aws_vpc_security_group_egress_rule.managed[0].referenced_security_group_id == aws_security_group.host.id &&
+      aws_vpc_security_group_ingress_rule.fixture.from_port == 8080 &&
+      aws_vpc_security_group_egress_rule.fixture.to_port == 8080
+    )
+    error_message = "The managed origin must use the private proxy path alongside the original listener."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.phm["control"].environment[0].variables.PHM_MANAGED_CATALOG == "1" &&
+      alltrue([for name in ["proxy", "sweep"] :
+      !contains(keys(aws_lambda_function.phm[name].environment[0].variables), "PHM_MANAGED_CATALOG")]) &&
+      length([for statement in jsondecode(aws_iam_role_policy.managed_host[0].policy).Statement :
+        statement if statement.Action == "dynamodb:GetItem" &&
+      try(statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["host"], false)]) == 1
+    )
+    error_message = "Catalog selection belongs to control. The managed host can only read the lease row."
   }
 }

@@ -1,11 +1,11 @@
+import { projectFixture } from './project-fixture.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { loadProjects } from '../src/config.ts';
 import { createLifecyclePolicy } from '../src/lifecycle.ts';
 import { superviseProject } from '../src/supervisor.ts';
 
-const project = (await loadProjects()).find(({ id }) => id === 'company-website');
+const project = structuredClone(projectFixture);
 assert.ok(project);
 const minute = 60_000;
 const limits = { idleTimeoutMinutes: 2, maxRuntimeMinutes: 5 };

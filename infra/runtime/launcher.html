@@ -7,6 +7,7 @@
   <h1>PHM Demo</h1>
   <p><a href="/app">Open the demo</a></p>
   <form>
+    <!-- application selector -->
     <label>Activation token <input id="token" type="password" autocomplete="off" required></label>
     <button value="start">Start</button>
     <button value="stop">Stop</button>
@@ -46,7 +47,8 @@
       unavailable: 'The application stopped responding.',
       busy: 'A session is already active or shutting down.',
     };
-    status.textContent = message[result.state] ?? result.state ?? result.error ?? 'Status temporarily unavailable';
+    status.textContent = result.state === 'ready' && result.project ? `${result.project} is ready.`
+      : message[result.state] ?? result.state ?? result.error ?? 'Status temporarily unavailable';
     return result.state;
   }
   function refresh() {
@@ -81,8 +83,11 @@
     stopTimer();
     try {
       await inFlight;
+      const headers = { 'X-PHM-Activation': token };
+      const project = document.querySelector('#project');
+      if (action === 'start' && project?.value) headers['X-PHM-Project'] = project.value;
       const response = await fetch('/__phm/' + action, {
-        method: 'POST', headers: { 'X-PHM-Activation': token },
+        method: 'POST', headers,
       });
       await report(response);
       if (response.ok || response.status === 409 || response.status >= 500) watchUntil = Date.now() + 360000;
