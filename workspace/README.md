@@ -6,6 +6,7 @@ files in the ignored paths below.
 
 | Path | Contents |
 | --- | --- |
+| `docs/` | Optional private handoff, backlog, and portfolio notes |
 | `catalog/` | JSON contracts and the compatibility registry |
 | `packaging/` | Reviewed app build files, overlays, and delivery scripts |
 | `artifacts/` | Release inputs and verified archive cache |
@@ -19,5 +20,5 @@ A fresh checkout starts with an empty catalog. See the
 [operations guide](../guides/operations.md) for startup and recovery.
 
 Use owner-only permissions for runtime data and mode `0600` for secret files.
-Set `PHM_HOME` to an absolute path to use another workspace. Linux production
-hosts use a separate `/var/lib/phm` directory.
+Set `PHM_HOME` to an absolute path to use another workspace. The managed AWS service uses
+`/var/lib/phm-managed`.

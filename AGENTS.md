@@ -3,8 +3,8 @@
 Start with the [README](README.md). Use the [architecture guide](guides/architecture.md)
 for component boundaries, the [development guide](guides/development.md) for
 local checks, and the [operations guide](guides/operations.md) for deployment
-and recovery. Keep verification and remaining work in the
-[handoff](tracking/handoff.md) and [backlog](tracking/backlog.md).
+and recovery. Consult the optional private notes in `workspace/docs/` when
+available. A fresh checkout and its public guides must work on their own.
 
 - Use Node.js 24, strict TypeScript, and native APIs where practical. Separate
   validation, execution, and infrastructure. Use argument arrays with shell

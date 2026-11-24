@@ -22,9 +22,8 @@ poweroff service with a one-boot deadline under `/run`. EC2 reported
 instance-initiated shutdown, and the sweep returned the lease to idle.
 The persistent watchdog interval stays at 65 minutes.
 
-See the [handoff](../tracking/handoff.md) for the latest observed state and
-the gates for the next deployment.
-[Public release checklist](public-release-checklist.md)
+See the [AWS verification summary](../infra/README.md#verification-status)
+for the scope of the production checks.
 
 ## Run from the local workspace
 
@@ -49,12 +48,6 @@ the packaging tree to another checkout.
 A manual local Docker run stays up until you stop it. Native execution uses
 the contract's lifetime limits. For a first session, try the
 [local example](development.md#try-a-native-app).
-
-## Prepare a public release for review
-
-Use the managed publication workflow below. The historical portfolio
-delivery procedures and their approval gates are in the
-[public release checklist](public-release-checklist.md).
 
 ## Publish a managed application
 
@@ -94,6 +87,10 @@ Production publication and activation require separate approval.
    access using the application policy renderer. The container receives
    `<NAME>_FILE` pointing to a read-only file. PHM disables Docker
    app logs for releases with secrets and retains host stage diagnostics.
+   The app must read the path named by `<NAME>_FILE`. If a parameter is
+   missing or access is denied, PHM stops startup before opening the
+   managed listener. Check the exact parameter name and role grant
+   through the approved operator path.
 4. Register, validate, inspect, and approve the contract. Smoke-test the
    Docker image locally before publishing. Local settings come from the
    operator environment and local secret values from owner-only files.

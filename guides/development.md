@@ -28,52 +28,9 @@ for Terraform validation with a mock provider.
 
 ## Try a native app
 
-Run these commands from the checkout root on a system with Unix sockets.
-The example uses Node's built-in HTTP server and needs no AWS account.
-
-```sh
-mkdir -p workspace/packaging/hello
-cat > workspace/packaging/hello/server.mjs <<'APP'
-import { createServer } from 'node:http';
-
-createServer((request, response) => {
-  if (request.url === '/ready') return response.end('ready');
-  if (request.url === '/app') return response.end('Hello from PHM');
-  response.writeHead(404).end();
-}).listen(Number(process.env.PORT), process.env.HOST);
-APP
-
-node --input-type=module <<'CONTRACT'
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-
-const entry = 'packaging/hello/server.mjs';
-const sha256 = createHash('sha256').update(readFileSync('workspace/' + entry)).digest('hex');
-const contract = {
-  version: 1, id: 'hello', sources: [],
-  services: [{ id: 'web', port: 4329, memoryMiB: 64, health: { path: '/ready', status: 200 } }],
-  runtime: { mode: 'native', driver: { entry, sha256, args: [] } },
-  environment: { required: [], secrets: [] },
-  lifecycle: { idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, stopSeconds: 2 },
-  routing: { path: '/app', cookies: [] },
-};
-writeFileSync('workspace/packaging/hello/contract.json', JSON.stringify(contract, null, 2) + '\n');
-CONTRACT
-
-npm run phm -- register workspace/packaging/hello/contract.json
-npm run phm -- validate hello
-npm run phm -- inspect hello
-npm run phm -- approve hello
-npm run phm -- start hello
-curl http://127.0.0.1:4329/app
-npm run phm -- status hello
-npm run phm -- stop hello
-```
-
-Expect `Hello from PHM`, a `ready` status, and then `stopped`. PHM sets
-`PORT` and `HOST` from the contract. The SHA-256 digest identifies the exact
-entry file, so regenerate the contract and review it again after editing the
-app. If port 4329 is busy, change the port in the example before registration.
+Follow the [README quick start](../README.md#quick-start) for a complete
+contract and a runnable Node.js app. Use the workflow below when you
+bring your own app.
 
 ## Register an application
 
