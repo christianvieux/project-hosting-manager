@@ -5,8 +5,9 @@ import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { createController, isLive, isSameActivation, recordReadyOrActivity } from './lease.mjs';
 import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort } from './releases.mjs';
 import { authorized, forward, json } from './routing.mjs';
+import { projectFromHost, projectStatus, visitorLaunch } from './public.mjs';
 
-const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG } = process.env;
+const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG, PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN } = process.env;
 const ddb = new DynamoDBClient({ maxAttempts: 1 });
 const ec2 = new EC2Client({ maxAttempts: 1 });
 const lambda = new LambdaClient({ maxAttempts: 1 });
@@ -71,8 +72,66 @@ async function currentCatalog() {
 const label = (id) => id.split(/-+/).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
 const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8');
 
+const visitorPage = readFileSync(new URL('./visitor.html', import.meta.url), 'utf8');
+const projectHost = event => projectFromHost(event.requestContext?.domainName, PHM_PROJECT_DOMAIN);
+const describeProject = (id, entry, lease) => projectStatus(id, entry, lease, isLive(lease, Date.now()));
+const redirect = location => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' });
+
+async function portfolioStatus(event, project) {
+  const cors = event.headers?.origin === PHM_PORTFOLIO_ORIGIN && PHM_PORTFOLIO_ORIGIN
+    ? { 'access-control-allow-origin': PHM_PORTFOLIO_ORIGIN } : {};
+  let response;
+  try {
+    const catalog = await currentCatalog();
+    const entry = catalog.get(project);
+    response = json(200, describeProject(project, entry, entry?.public ? await store.read() : undefined));
+  } catch (error) {
+    reportError('project_status_failed', error);
+    response = json(503, { project, state: 'unavailable' });
+  }
+  return { ...response, headers: { ...response.headers, vary: 'Origin', ...cors } };
+}
+
+async function visitor(event, project) {
+  const { http: { method } } = event.requestContext;
+  const path = event.rawPath;
+  const view = method === 'GET' && (path === '/' || path === '/__phm/project');
+  const launch = visitorLaunch(event);
+  if (!view && !launch) return json(path === '/__phm/launch' ? 403 : 404, { error: 'not available' });
+  try {
+    const entry = (await currentCatalog()).get(project);
+    if (!entry?.public) {
+      return json(path === '/__phm/project' ? 200 : 404, { project, state: 'not_published' });
+    }
+    if (launch) {
+      const result = await controller.activate(entry.release);
+      if (result === 'daily limit') return json(429, { project, state: 'unavailable', reason: 'daily_limit' });
+      return json(result === 'accepted' ? 202 : 409,
+        { project, state: result === 'accepted' ? 'starting' : 'busy' });
+    }
+    const status = describeProject(project, entry, await store.read());
+    if (path !== '/') return json(200, status);
+    if (status.state === 'online') return redirect('/app');
+    return { statusCode: 200, body: visitorPage.replaceAll('<!-- project -->', label(project)),
+      headers: {
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+      } };
+  } catch (error) {
+    reportError('visitor_control_failed', error);
+    return json(503, { project, state: 'unavailable' });
+  }
+}
+
 export async function control(event) {
+  const project = projectHost(event);
+  if (project) return visitor(event, project);
   if (event.requestContext.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
+  const publicStatus = /^\/__phm\/projects\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)$/.exec(event.rawPath);
+  if (PHM_PROJECT_DOMAIN && publicStatus && event.requestContext.http.method === 'GET') {
+    return portfolioStatus(event, publicStatus[1]);
+  }
   if (event.requestContext.http.method === 'GET' && event.rawPath === '/') {
     let catalog;
     try { catalog = await currentCatalog(); }
@@ -135,10 +194,24 @@ const readyStatus = (release) => json(200, { state: 'ready', ...(release && { pr
 export async function proxy(event) {
   // API Gateway always supplies a requestContext. Its HTTP body is never an internal event.
   const scheduled = !event.requestContext && typeof event.readinessVersion === 'string';
-  if (!scheduled && event.requestContext?.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
+  const project = scheduled ? undefined : projectHost(event);
+  if (!scheduled && !project && event.requestContext?.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
+  if (project && event.rawPath === '/__phm/status') return json(404, { error: 'not found' });
   const status = !scheduled && event.rawPath === '/__phm/status' && event.requestContext.http.method === 'GET';
   try {
     const lease = await store.read();
+    if (project) {
+      const entry = (await currentCatalog()).get(project);
+      const result = describeProject(project, entry, lease);
+      const readOnly = ['GET', 'HEAD'].includes(event.requestContext.http.method);
+      if (!readOnly && event.headers?.origin !== 'https://' + event.requestContext.domainName) {
+        return json(403, { error: 'same-origin request required' });
+      }
+      if (result.state !== 'online') {
+        if (result.state === 'not_published') return json(404, result);
+        return readOnly ? redirect('/') : json(503, result);
+      }
+    }
     if (scheduled && (!isLive(lease, Date.now()) || lease.version !== event.readinessVersion
         || lease.lastActivity !== undefined)) return;
     if (!isLive(lease, Date.now())) {
@@ -152,6 +225,7 @@ export async function proxy(event) {
     }
     const origin = target.origin && {
       ...target.origin, identity: activationIdentity(target.origin.identity, lease.activation),
+      ...(project && { originHost: PROJECT_HOST }),
     };
     const port = target.release?.contractSha256 ? managedOriginPort : 8080;
     if (scheduled || status) {

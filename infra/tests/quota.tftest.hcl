@@ -129,3 +129,22 @@ run "managed_runtime_wiring" {
     error_message = "Catalog selection belongs to control. The managed host can only read the lease row."
   }
 }
+
+run "public_projects_before_dns_cutover" {
+  command = plan
+  variables {
+    enable_managed_catalog = true
+    enable_public_projects = true
+  }
+
+  assert {
+    condition = (
+      aws_acm_certificate.projects[0].domain_name == "*.projects.christianvieuxdev.com" &&
+      length(aws_apigatewayv2_domain_name.projects) == 0 &&
+      aws_apigatewayv2_api.phm.disable_execute_api_endpoint &&
+      aws_apigatewayv2_route.phm["POST /__phm/launch"].route_key == "POST /__phm/launch" &&
+      aws_lambda_function.phm["control"].environment[0].variables.PHM_PORTFOLIO_ORIGIN == "https://www.christianvieuxdev.com"
+    )
+    error_message = "Request only the wildcard certificate before mapping; keep the administrative API and private origin."
+  }
+}

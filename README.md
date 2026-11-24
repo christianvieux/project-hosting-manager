@@ -122,6 +122,34 @@ See the [AWS deployment and recovery runbook](infra/README.md) for setup
 and the [operations guide](guides/operations.md) for publishing an app
 and recovering a failed session.
 
+## Public project demos
+
+Once [project DNS is configured](infra/README.md#enable-public-project-domains),
+an approved project can use `https://<project-id>.projects.christianvieuxdev.com/`.
+Publish with `npm run phm -- publish <id> <archive> --public` to opt in.
+Visitors can open a ready app or click **Start demo** to start a sleeping
+one. The page resumes startup on refresh and opens `/app` when ready.
+The shared host's two daily starts and session limits apply.
+
+The portfolio can read project status anonymously at
+`GET /__phm/projects/<id>` on the PHM launcher. The API permits browser
+reads from `https://www.christianvieuxdev.com`. Polling leaves activation
+and idle timers alone.
+
+```js
+const url = 'https://phm-demo.christianvieuxdev.com/__phm/projects/';
+const response = await fetch(url + encodeURIComponent(projectId), {
+  credentials: 'omit',
+});
+if (!response.ok) throw new Error('Project status unavailable');
+const { project, state, reason } = await response.json();
+```
+
+The response contains `project` and `state`. States are `sleeping`,
+`starting`, `online`, `stopping`, `busy`, `unavailable`, and
+`not_published`. An unavailable response can include `reason: "startup_failed"`.
+The portfolio needs only the read endpoint and the project's visitor URL.
+
 ## Common problems
 
 | What you see | What to check |

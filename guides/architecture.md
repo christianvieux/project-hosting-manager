@@ -46,6 +46,14 @@ contract digest, archive digest, cookie allowance, and lifecycle limits
 in the existing `host` lease row. Publication, unpublication, and rollback
 change future selections. Active sessions keep the original snapshot.
 
+The catalog carries a separate public opt-in for each release. A project
+subdomain selects one published app by hostname. A same-origin launch
+POST uses the same atomic lease and start budget as the administrative
+launcher. Anonymous status reads report recorded readiness and lifecycle
+state. The visitor proxy also requires the hostname's current public release
+to match the active lease. Public cookies use host-only `__Host-` names,
+so each project has its own browser origin and cookie scope.
+
 ## Production execution
 
 The managed systemd service reads the lease and verifies the exact contract,
@@ -60,10 +68,10 @@ exact parameter ARN when required.
 The proxy sends managed requests to the new private origin on port 8081, with
 a release and activation identity. The original 8080 listener, bootstrap,
 Company Website, and fixture recovery procedure remain available. A stopped,
-expired, mismatched, or unhealthy managed session fails closed. Public apps
-serve `/app` on the shared demo hostname. The HTTP proxy bounds request and
-response bodies to 1 MiB and restricts managed cookies to approved names
-and scope. Approved app code shares that browser origin across sessions.
+expired, mismatched, or unhealthy managed session fails closed. The
+administrative hostname retains its existing shared `/app` route.
+The HTTP proxy bounds request and response bodies to 1 MiB and restricts
+managed cookies to approved names and scope.
 
 The two-start UTC daily budget, existing boot and stop fences, 20-minute
 idle and 60-minute runtime ceilings, and one-minute sweep apply. Contracts

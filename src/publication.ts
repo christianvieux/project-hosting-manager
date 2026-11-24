@@ -7,7 +7,7 @@ import { runPrivateCommand } from './command.ts';
 import { loadProjects } from './config.ts';
 import { dataDirectory } from './paths.ts';
 import { verifyProductionArchive } from '../infra/host/production-archive.ts';
-import { catalogKey, legacyProject, loadReleaseCatalog, managedRelease } from '../infra/runtime/releases.ts';
+import { catalogKey, legacyProject, loadReleaseCatalog } from '../infra/runtime/releases.ts';
 
 export async function awsJson(args: string[], timeout = 15_000) {
   const output = await runPrivateCommand('aws', [...args, '--output', 'json'], {
@@ -56,7 +56,7 @@ async function putImmutable(key: string, file: string, hex: string) {
   }
 }
 
-export async function publishRelease(id: string, archive: string) {
+export async function publishRelease(id: string, archive: string, visitorAccess = false) {
   const record = await readContract(id);
   const { contract, fingerprint } = record;
   await requireApproval(record);
@@ -68,11 +68,15 @@ export async function publishRelease(id: string, archive: string) {
   if (legacy.some(project => project.id === id && project.deployment.public === 'blocked')) {
     throw new Error('Legacy registry blocks public deployment.');
   }
+  if (visitorAccess && contract.routing.cookies.some(cookie => !/^__Host-[A-Za-z0-9_.-]+$/.test(cookie))) {
+    throw new Error('Public releases require __Host- cookie names.');
+  }
   const entry = {
+    ...(visitorAccess && { public: true }),
     archiveSha256: release.archiveSha256, contractSha256: fingerprint, cookies: contract.routing.cookies,
     idleTimeoutMinutes: contract.lifecycle.idleTimeoutMinutes, maxRuntimeMinutes: contract.lifecycle.maxRuntimeMinutes,
   };
-  if (!managedRelease({ project: id, ...entry })) throw new Error('Invalid managed release.');
+  if (!loadReleaseCatalog(JSON.stringify({ [id]: entry }), true).has(id)) throw new Error('Invalid managed release.');
   const source = await lstat(archive);
   if (!source.isFile() || source.uid !== process.getuid?.() || (source.mode & 0o022) || source.size !== release.bytes) {
     throw new Error('Select the reviewed owner-controlled release archive.');

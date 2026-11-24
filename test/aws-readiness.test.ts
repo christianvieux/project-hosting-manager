@@ -82,7 +82,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
         if (specifier === '@aws-sdk/client-dynamodb') return { url: dynamodb, shortCircuit: true };
         if (specifier === '@aws-sdk/client-ec2') return { url: ec2, shortCircuit: true };
         if (specifier === '@aws-sdk/client-lambda') return { url: lambda, shortCircuit: true };
-        if (['./lease.mjs', './routing.mjs', './releases.mjs'].includes(specifier)) {
+        if (['./lease.mjs', './routing.mjs', './releases.mjs', './public.mjs'].includes(specifier)) {
           return nextResolve(specifier.replace(/\.mjs$/, '.ts'), context);
         }
       }
@@ -93,6 +93,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
     PRIVATE_IP: process.env.PRIVATE_IP, PROJECT_HOST: process.env.PROJECT_HOST,
     PROXY_FUNCTION: process.env.PROXY_FUNCTION,
     PHM_MANAGED_CATALOG: process.env.PHM_MANAGED_CATALOG, ACTIVATE_HASH: process.env.ACTIVATE_HASH,
+    PHM_PROJECT_DOMAIN: process.env.PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN: process.env.PHM_PORTFOLIO_ORIGIN,
   };
   const release = { project: 'test-managed', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
     idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, cookies: ['managed.sid'] };
@@ -106,6 +107,8 @@ test('scheduled readiness and proxy requests follow the active release', async t
     process.env.PROXY_FUNCTION = 'test-proxy';
     process.env.ACTIVATE_HASH = createHash('sha256').update(testToken).digest('hex');
     process.env.PHM_MANAGED_CATALOG = '1';
+    process.env.PHM_PROJECT_DOMAIN = 'projects.example.test';
+    process.env.PHM_PORTFOLIO_ORIGIN = 'https://www.example.test';
     ({ control, proxy, sweep } = await import(handlerUrl));
   } finally {
     hooks.deregister();
@@ -186,6 +189,8 @@ test('scheduled readiness and proxy requests follow the active release', async t
       'managed.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax',
       'managed.sid=wrong-scope; Path=/; HttpOnly; Secure; SameSite=Lax',
       'other.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax',
+      '__Host-demo.sid=fixture; Path=/; HttpOnly; Secure; SameSite=Lax',
+      '__Host-demo.sid=bad; Domain=projects.example.test; Path=/; HttpOnly; Secure; SameSite=Lax',
     ]);
     res.setHeader('service-worker-allowed', '/');
     res.end(JSON.stringify({
@@ -223,4 +228,65 @@ test('scheduled readiness and proxy requests follow the active release', async t
   assert.equal(managed.headers['service-worker-allowed'], undefined);
   assert.equal(managed.headers['content-security-policy'], "worker-src 'none'");
   assert.equal((await proxy({ ...request, rawPath: '/app/slow' })).statusCode, 503);
+
+  const visitors = (path: string, method = 'GET', project = release.project) => ({
+    requestContext: { domainName: project + '.projects.example.test', http: { method } },
+    rawPath: path,
+  });
+  const launch = (project = release.project, origin = 'https://' + project + '.projects.example.test') => control({
+    ...visitors('/__phm/launch', 'POST', project),
+    headers: { origin, 'sec-fetch-site': 'same-origin', 'x-phm-launch': '1', 'x-phm-project': 'ignored' },
+  });
+  const publicBinding = { ...binding, cookies: ['__Host-demo.sid'], public: true };
+  setLease({ phase: 'idle', version: 'idle', day: 0, starts: 0 });
+  setCatalog({ [project]: binding });
+  assert.equal((await launch()).statusCode, 404);
+  setCatalog({ [project]: publicBinding, other: { ...publicBinding, cookies: [] } });
+  const count = writes.length;
+  assert.equal((await control(visitors('/'))).statusCode, 200);
+  assert.deepEqual(JSON.parse((await control(visitors('/__phm/project'))).body), { project, state: 'sleeping' });
+  const portfolio = await control({ ...request, rawPath: '/__phm/projects/' + project, headers: { origin: 'https://www.example.test' } });
+  assert.equal(portfolio.headers['access-control-allow-origin'], 'https://www.example.test');
+  assert.equal(portfolio.headers['access-control-allow-credentials'], undefined);
+  const hostile = await control({ ...request, rawPath: '/__phm/projects/' + project, headers: { origin: 'https://other.example.test' } });
+  assert.equal(hostile.headers['access-control-allow-origin'], undefined);
+  assert.equal((await launch('unknown')).statusCode, 404);
+  assert.equal((await launch(project, 'https://other.projects.example.test')).statusCode, 403);
+  assert.equal((await control(visitors('/__phm/launch', 'POST'))).statusCode, 403);
+  assert.equal((await control(visitors('/__phm/stop', 'POST'))).statusCode, 404);
+  assert.equal((await control(visitors('/__phm/start', 'POST'))).statusCode, 404);
+  assert.equal((await proxy(visitors('/__phm/status'))).statusCode, 404);
+  assert.equal(writes.length, count);
+
+  origin.close();
+  await once(origin, 'close');
+  assert.equal((await launch()).statusCode, 202);
+  assert.equal(lease.release.project, project);
+  assert.equal((await launch()).statusCode, 409);
+  assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).state, 'starting');
+  assert.equal(JSON.parse((await control(visitors('/__phm/project', 'GET', 'other'))).body).state, 'busy');
+  const publicOrigin = createReleaseOrigin(release, host, backendPort, lease.activation).listen(managedOriginPort, ip);
+  t.after(() => { publicOrigin.close(); });
+  await once(publicOrigin, 'listening');
+  await proxy({ readinessVersion: lease.version });
+  assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).state, 'online');
+  assert.equal((await control(visitors('/'))).headers.location, '/app');
+  const publicPage = await proxy({
+    ...visitors('/app'), cookies: ['__Host-demo.sid=allowed', 'other.sid=ignored'],
+    headers: { authorization: 'hidden', 'x-phm-activation': testToken },
+  });
+  assert.equal(publicPage.statusCode, 200);
+  assert.equal(publicPage.headers['x-phm-release'], undefined);
+  assert.deepEqual(publicPage.cookies, ['__Host-demo.sid=fixture; Path=/; HttpOnly; Secure; SameSite=Lax']);
+  assert.deepEqual(JSON.parse(Buffer.from(publicPage.body, 'base64').toString()), { cookie: '__Host-demo.sid=allowed' });
+  assert.equal((await proxy(visitors('/app', 'POST'))).statusCode, 403);
+  assert.equal((await proxy(visitors('/app', 'GET', 'other'))).headers.location, '/');
+  setCatalog({});
+  assert.equal((await proxy(visitors('/app'))).statusCode, 404);
+  setCatalog({ [project]: publicBinding });
+  setLease({ phase: 'idle', version: 'idle', day: Math.floor(Date.now() / 86400000), starts: 2,
+    failure: { project, contractSha256: binding.contractSha256 } });
+  assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).reason, 'startup_failed');
+  assert.equal((await launch()).statusCode, 429);
+  assert.equal(lease.starts, 2);
 });

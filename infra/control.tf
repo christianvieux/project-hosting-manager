@@ -9,9 +9,11 @@ resource "aws_dynamodb_table" "lease" {
 }
 
 locals {
-  functions = toset(["control", "sweep", "proxy"])
-  lease_key = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
-  proxy_arn = "arn:aws:lambda:us-east-1:${var.account_id}:function:${local.name}-proxy"
+  projects_domain  = "projects.christianvieuxdev.com"
+  portfolio_origin = "https://www.christianvieuxdev.com"
+  functions        = toset(["control", "sweep", "proxy"])
+  lease_key        = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
+  proxy_arn        = "arn:aws:lambda:us-east-1:${var.account_id}:function:${local.name}-proxy"
   proxy_eni_actions = [
     "ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
     "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"
@@ -63,7 +65,7 @@ resource "aws_iam_role_policy" "function" {
         { Effect    = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.lease.arn,
           Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["catalog"] } }
         },
-      ] : statement if each.key == "control" && var.enable_managed_catalog
+      ] : statement if(each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects)
     ])
   })
 }
@@ -85,7 +87,9 @@ resource "aws_lambda_function" "phm" {
       each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
       each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
       each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {},
-    each.key == "control" && var.enable_managed_catalog ? { PHM_MANAGED_CATALOG = "1" } : {})
+      (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
+      each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
+    each.key == "control" && var.enable_public_projects ? { PHM_PORTFOLIO_ORIGIN = local.portfolio_origin } : {})
   }
   dynamic "vpc_config" {
     for_each = each.key == "proxy" ? [1] : []
@@ -187,14 +191,18 @@ resource "aws_apigatewayv2_integration" "phm" {
 }
 
 locals {
-  routes = {
+  routes = merge({
     "GET /"             = "control"
     "POST /__phm/start" = "control"
     "POST /__phm/stop"  = "control"
     "GET /__phm/status" = "proxy"
     "ANY /app"          = "proxy"
     "ANY /app/{proxy+}" = "proxy"
-  }
+    }, var.enable_public_projects ? {
+    "POST /__phm/launch"       = "control"
+    "GET /__phm/project"       = "control"
+    "GET /__phm/projects/{id}" = "control"
+  } : {})
 }
 
 resource "aws_apigatewayv2_route" "phm" {
@@ -258,4 +266,65 @@ output "prototype_url" {
 
 output "instance_id" {
   value = aws_instance.host.id
+}
+
+
+variable "enable_public_projects" {
+  type        = bool
+  default     = false
+  description = "Enable public project routing and request the wildcard certificate."
+  validation {
+    condition     = !var.enable_public_projects || var.enable_managed_catalog
+    error_message = "Public projects require the managed release catalog."
+  }
+}
+
+variable "map_public_projects" {
+  type        = bool
+  default     = false
+  description = "Map the wildcard domain after its DNS validation record is published."
+  validation {
+    condition     = !var.map_public_projects || var.enable_public_projects
+    error_message = "Enable public projects before mapping the domain."
+  }
+}
+
+resource "aws_acm_certificate" "projects" {
+  count             = var.enable_public_projects ? 1 : 0
+  domain_name       = "*.${local.projects_domain}"
+  validation_method = "DNS"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_acm_certificate_validation" "projects" {
+  count                   = var.map_public_projects ? 1 : 0
+  certificate_arn         = aws_acm_certificate.projects[0].arn
+  validation_record_fqdns = [for option in aws_acm_certificate.projects[0].domain_validation_options : option.resource_record_name]
+}
+
+resource "aws_apigatewayv2_domain_name" "projects" {
+  count       = var.map_public_projects ? 1 : 0
+  domain_name = "*.${local.projects_domain}"
+  domain_name_configuration {
+    certificate_arn = aws_acm_certificate_validation.projects[0].certificate_arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+}
+
+resource "aws_apigatewayv2_api_mapping" "projects" {
+  count       = var.map_public_projects ? 1 : 0
+  api_id      = aws_apigatewayv2_api.phm.id
+  domain_name = aws_apigatewayv2_domain_name.projects[0].id
+  stage       = aws_apigatewayv2_stage.phm.id
+}
+
+output "project_certificate_dns_records" {
+  value = try(aws_acm_certificate.projects[0].domain_validation_options, null)
+}
+
+output "project_gateway_dns_target" {
+  value = try(aws_apigatewayv2_domain_name.projects[0].domain_name_configuration[0].target_domain_name, null)
 }

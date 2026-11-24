@@ -18,6 +18,14 @@
 - **SecureString delivery** passed on EC2 with an exact parameter grant and
   a read-only file backed by memory. Missing or denied parameters prevented
   the app from starting and left the public route unavailable.
+- **Public demos** passed browser launch, refresh recovery, and automatic
+  navigation with a disposable release. A separate request through the
+  temporary IONOS CNAME verified the selected app over HTTPS at `/app`.
+  A failed-readiness release produced a visitor error and operator
+  diagnostics, then stopped at the startup deadline. Unknown projects,
+  tokenless administrative actions, duplicate launches, and the daily
+  limit were exercised. The existing portfolio wildcard still serves
+  its original target.
 
 ## Architecture
 
@@ -83,6 +91,42 @@ sweep completion under representative load. Tune the app routes separately
 from the activation limits.
 [HTTP API throttling](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-throttling.html)
 [T3 Standard credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode-concepts.html)
+
+## Enable public project domains
+
+Use the existing regional HTTP API and the managed catalog. The wildcard in
+IONOS already serves legacy portfolio sites. Preserve it and any existing
+project records. Route new, unused project labels individually with CNAMEs
+until existing sites have been reviewed and explicitly migrated.
+
+1. Use the deployed Terraform inputs with `enable_public_projects=true`
+   and `map_public_projects=false`. Review the plan for the DNS-validated
+   wildcard ACM certificate, Lambda updates, three API routes, route limits,
+   and the proxy's catalog grant. The runtime boundary owner adds only
+   `ReadPublicProjectCatalog` from the boundary template to the current
+   policy and retains the previous default version. Save the previous Lambda
+   bundle and deployment inputs for rollback.
+2. In IONOS, create the CNAME from
+   `terraform -chdir=infra output -json project_certificate_dns_records`.
+   Keep this record for ACM renewal. Wait for the certificate to become
+   `ISSUED`.
+3. Set `map_public_projects=true`. Review the plan for certificate
+   validation, the regional wildcard domain, and an API mapping to the
+   existing stage. Apply it and read `project_gateway_dns_target` from the
+   Terraform output. Use an authorized certificate or domain operator if
+   the scoped deployer lacks ACM creation or API Gateway wildcard domain
+   and tag permissions. Full plans also need `apigateway:GET` on the
+   encoded wildcard domain and its mapping.
+4. Add a CNAME for an unused disposable project label under `projects`
+   pointing to that target. Verify HTTPS, visitor activation and refresh,
+   identity at `/app`, administrative protection, and lease shutdown. Remove
+   the disposable DNS record and release afterward. Use separate approval
+   before changing how an existing portfolio hostname resolves.
+
+The existing private origin, leases, quotas, watchdog, and recovery paths
+apply to both hostnames. The ACM certificate for the integrated AWS service
+adds no certificate fee. Extra requests and any extra compute time count
+toward normal usage charges. [ACM pricing](https://aws.amazon.com/certificate-manager/pricing/)
 
 ## Authentication and preflight
 

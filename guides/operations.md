@@ -125,6 +125,26 @@ Production publication and activation require separate approval.
    approved archive again. Retain both content-addressed objects while
    they are needed for active leases or rollback.
 
+## Enable visitor access for a release
+
+After approval for anonymous usage, publish with
+`npm run phm -- publish "$id" "$archive" --public`. The flag applies to
+the release being published. An ordinary publish clears the flag.
+Unpublishing or clearing it also closes the visitor route for an active
+release. Use the administrative launcher to stop that session.
+
+Use relative links and redirects within `/app`. Browser writes require
+the exact project origin. Declare permitted cookie names with the
+`__Host-` prefix and send them with `Secure; HttpOnly; Path=/`. Omit
+`Domain` and choose a suitable `SameSite` policy. Verify routing and cookie
+behavior on the project's HTTPS hostname before sharing it.
+See the [domain rollout](../infra/README.md#enable-public-project-domains).
+
+For `unavailable` with `startup_failed`, check the controller and proxy
+logs for the lease version and startup failure. Use the managed service
+journal for app configuration and readiness details. The visitor page
+shows a generic retry message and preserves the daily limit.
+
 ## Diagnose and recover a production session
 
 A ready session accepts requests at `/app`. HTTP 503 is expected when the
