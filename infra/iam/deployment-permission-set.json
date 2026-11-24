@@ -93,7 +93,7 @@
     {
       "Effect": "Allow",
       "Action": ["s3:GetBucketVersioning", "s3:GetEncryptionConfiguration", "s3:GetBucketPublicAccessBlock", "s3:GetBucketPolicy"],
-      "Resource": "arn:aws:s3:::phm-prototype-state-020457827871-us-east-1"
+      "Resource": "arn:aws:s3:::phm-prototype-state-{{ACCOUNT_ID}}-us-east-1"
     },
     {
       "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
@@ -178,7 +178,7 @@
       "Effect": "Allow", "Action": "acm:RequestCertificate", "Resource": "*",
       "Condition": {
         "StringEquals": { "aws:RequestedRegion": "us-east-1", "acm:ValidationMethod": "DNS", "aws:RequestTag/Project": "PHM" },
-        "ForAllValues:StringEquals": { "acm:DomainNames": "phm-demo.christianvieuxdev.com" },
+        "ForAllValues:StringEquals": { "acm:DomainNames": "{{LAUNCHER_HOST}}" },
         "Null": { "acm:DomainNames": "false" }
       }
     },
@@ -207,9 +207,9 @@
     {
       "Effect": "Allow", "Action": ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:DELETE"],
       "Resource": [
-        "arn:aws:apigateway:us-east-1::/domainnames/phm-demo.christianvieuxdev.com",
-        "arn:aws:apigateway:us-east-1::/domainnames/phm-demo.christianvieuxdev.com/*",
-        "arn:aws:apigateway:us-east-1::/tags/arn:aws:apigateway:us-east-1::/domainnames/phm-demo.christianvieuxdev.com"
+        "arn:aws:apigateway:us-east-1::/domainnames/{{LAUNCHER_HOST}}",
+        "arn:aws:apigateway:us-east-1::/domainnames/{{LAUNCHER_HOST}}/*",
+        "arn:aws:apigateway:us-east-1::/tags/arn:aws:apigateway:us-east-1::/domainnames/{{LAUNCHER_HOST}}"
       ]
     }
   ]

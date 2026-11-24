@@ -3,11 +3,11 @@ import { lifecycleDeadline } from '../../src/lifecycle.ts';
 import type { Release } from './releases.ts';
 
 const minute = 60_000;
-const bootLimit = 5 * minute;
+export const bootLimit = 5 * minute;
 const limits = { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 };
 const stopGrace = minute;
-const dailyStarts = 2;
-const leaseLimits = (lease: Lease) => ({
+export const dailyStarts = 2;
+export const leaseLimits = (lease: Lease) => ({
   idleTimeoutMinutes: lease.release?.idleTimeoutMinutes ?? limits.idleTimeoutMinutes,
   maxRuntimeMinutes: lease.release?.maxRuntimeMinutes ?? limits.maxRuntimeMinutes,
 });

@@ -20,23 +20,22 @@
   the app from starting and left the public route unavailable.
 - **Public demos** passed browser launch, refresh recovery, and automatic
   navigation with a disposable release. A separate request through the
-  temporary IONOS CNAME verified the selected app over HTTPS at `/app`.
+  temporary DNS CNAME verified the selected app over HTTPS at `/app`.
   A failed-readiness release produced a visitor error and operator
   diagnostics, then stopped at the startup deadline. Unknown projects,
   tokenless administrative actions, duplicate launches, and the daily
-  limit were exercised. The existing portfolio wildcard still serves
-  its original target.
+  limit were exercised.
 
 ## Architecture
 
-The regional HTTP API and ACM certificate keep
-`https://phm-demo.christianvieuxdev.com/` available while EC2 is stopped.
+The regional HTTP API and ACM certificate keep the configured launcher
+(for example, `https://demo.example.com/`) available while EC2 is stopped.
 The launcher routes activation and shutdown to a controller Lambda. A VPC
 Lambda proxies the selected host service under `/app`. It uses a private
 subnet and a free DynamoDB gateway endpoint. The single Ubuntu 24.04
 `t3.micro` has no internet ingress. Its auto-assigned public IPv4 is released
 when stopped and supplies egress for bootstrap and optional Session Manager
-access. EC2 and the proxy share an AZ. The host bootstrap and company image
+access. EC2 and the proxy share an AZ. The host bootstrap and compatibility fixture
 live in a private S3 bucket. The instance role reads their exact objects.
 
 API Gateway payload v2 carries POST bodies, ordinary Authorization headers and
@@ -94,10 +93,11 @@ from the activation limits.
 
 ## Enable public project domains
 
-Use the existing regional HTTP API and the managed catalog. The wildcard in
-IONOS already serves legacy portfolio sites. Preserve it and any existing
-project records. Route new, unused project labels individually with CNAMEs
-until existing sites have been reviewed and explicitly migrated.
+Use the regional HTTP API and the managed catalog. Set `project_domain` to
+your base domain (for example, `projects.example.com`). Set
+`project_status_origin` only if a specific HTTPS site needs browser access
+to the anonymous project status API. Route a new project with its own CNAME
+and preserve existing project and wildcard records.
 
 1. Use the deployed Terraform inputs with `enable_public_projects=true`
    and `map_public_projects=false`. Review the plan for the DNS-validated
@@ -106,7 +106,7 @@ until existing sites have been reviewed and explicitly migrated.
    `ReadPublicProjectCatalog` from the boundary template to the current
    policy and retains the previous default version. Save the previous Lambda
    bundle and deployment inputs for rollback.
-2. In IONOS, create the CNAME from
+2. At your DNS provider, create the CNAME from
    `terraform -chdir=infra output -json project_certificate_dns_records`.
    Keep this record for ACM renewal. Wait for the certificate to become
    `ISSUED`.
@@ -121,7 +121,7 @@ until existing sites have been reviewed and explicitly migrated.
    pointing to that target. Verify HTTPS, visitor activation and refresh,
    identity at `/app`, administrative protection, and lease shutdown. Remove
    the disposable DNS record and release afterward. Use separate approval
-   before changing how an existing portfolio hostname resolves.
+   before changing how an existing application hostname resolves.
 
 The existing private origin, leases, quotas, watchdog, and recovery paths
 apply to both hostnames. The ACM certificate for the integrated AWS service
@@ -130,13 +130,9 @@ toward normal usage charges. [ACM pricing](https://aws.amazon.com/certificate-ma
 
 ## Authentication and preflight
 
-Use an approved read-only identity for discovery. The prior account inventory
-used `trackfusionweb-admin` in `us-east-1` and confirmed a Lambda quota of ten.
-Actual billing remains unverified. A read-only operator can inspect EC2 instance
-counts/types/states, VPCs, NAT gateways, IPv4 addresses, load balancers, EBS
-volumes and snapshots, and S3 buckets using the relevant EC2, ELBv2, and S3
-list/describe actions. Use the Billing console with separately approved
-billing read access for actual recurring spend.
+Use an approved read-only identity for discovery. Check the intended
+account's regional quotas and networking inventory before planning. Use
+separately approved billing read access for actual recurring spend.
 
 ```sh
 # Set AWS_PROFILE to the approved read-only profile for this shell.
@@ -153,12 +149,11 @@ aws s3api list-buckets --query 'length(Buckets)'
 
 Use the [deployment access and planning guide](iam/README.md) to prepare the
 PHM-Deployment permission set, runtime permissions boundary, versioned
-isolated S3 backend and `phm-admin` profile.
+isolated S3 backend and a dedicated profile such as `phm-operator`.
 
-Confirm the target account, service quotas, networking restrictions and IONOS
-records. Terraform checks `account_id` and pins the region. The inventory
-found Canonical Ubuntu 24.04 x86-64 `ami-0a951420c495183dc` available in
-`us-east-1`, with an 8 GiB root snapshot. Recheck availability at plan time.
+Confirm the target account, service quotas, networking restrictions, and
+existing DNS records. Terraform checks `account_id` and targets `us-east-1`.
+Select an available Canonical Ubuntu 24.04 x86-64 AMI and pin its ID.
 Terraform filters the pinned ID by Canonical owner `099720109477`, Noble
 image name, architecture and available state. Use a trusted Node.js 24 Linux
 x86-64 installation on WSL. Verify the versioned AWS CLI ZIP and its detached
@@ -169,16 +164,19 @@ checks that exact digest before extraction or installation.
 The versioned Linux x86-64 ZIP for `2.38.5` passed detached-signature verification
 against the published AWS CLI signing key. The verified SHA-256 is
 `5def7d1b7e55d892f9a381bb2cb2081a685712464be0d36d5d706af0ac48d0d3`.
-The prototype hostname is already deployed. Preserve its DNS and the portfolio
-wildcard during normal updates.
+For an existing stack, supply its current hostnames explicitly. Fill in
+`launcher_host`, and, when visitor access is enabled, `project_domain` and
+the existing optional `project_status_origin`. Keep the values in ignored
+installation inputs. Review a fresh plan for domain or API replacement
+before considering an in-place update.
 
 ## Plan and deploy after approval
 
 Follow the [plan review sequence](iam/README.md#plan-review-sequence) for the
 certificate request, full preview, empty API bootstrap and final full plan.
-The existing IONOS wildcard under `projects` stays in place. Add the ACM
-validation CNAME when approved. After gateway deployment, add the separate
-`phm-demo` CNAME to the gateway DNS target only with DNS approval.
+Set `launcher_host` to the reviewed launcher hostname. Add the ACM
+validation CNAME when approved. After gateway deployment, separately
+approve the launcher CNAME pointing to the gateway DNS target.
 
 New EC2 hosts request an auto-assigned public IPv4 address for bootstrap egress.
 EC2 releases it on stop and assigns a new address on start. The provider reads
@@ -215,7 +213,7 @@ saved plan private because it contains the digest.
 Review a fresh full plan. Rotation should update only the control Lambda's
 activation setting in place. After separate approval and deployment, wait
 for its configuration update to succeed and verify EC2 is stopped. Open
-`https://phm-demo.christianvieuxdev.com/` and enter the new token in the
+the configured HTTPS launcher and enter the new token in the
 launcher password field. Click **Start** once, wait for `ready`, then
 re-enter the token and click **Stop**. Verify that status returns to
 `offline` and EC2 reaches `stopped`. Retire the old credential after the
@@ -244,17 +242,18 @@ runtime. Verify this adapter on the first deployment and after runtime updates.
 ## Read-only diagnostics
 
 Use an authorized reader for CloudWatch Logs, EC2 console output, DynamoDB, and
-CloudTrail. Set `PHM_INSTANCE_ID` to the current stack output and
+CloudTrail. The Console and `npm run phm -- production-status` summarize
+EC2, catalog, and lease reads. Set `PHM_LEASE_TABLE` and `PHM_INSTANCE_ID` to the current stack values and
 `PHM_SINCE_MS` to the incident start in Unix milliseconds. Confirm the account
-and region. Public status is outside a strictly read-only investigation
-because it can record first readiness.
+and region. The launcher's `/__phm/status` route can record first readiness. Use scoped
+AWS reads for a strictly read-only investigation.
 
 ```sh
 aws ec2 describe-instances --instance-ids "$PHM_INSTANCE_ID" \
   --query 'Reservations[0].Instances[0].[State.Name,StateTransitionReason]'
 aws cloudtrail lookup-events --lookup-attributes "AttributeKey=ResourceName,AttributeValue=$PHM_INSTANCE_ID" \
   --query 'Events[?EventName==`StartInstances` || EventName==`StopInstances`].[EventTime,EventName]'
-aws dynamodb get-item --table-name phm-prototype-lease --consistent-read \
+aws dynamodb get-item --table-name "$PHM_LEASE_TABLE" --consistent-read \
   --key '{"pk":{"S":"host"}}' --query 'Item.lease.S' --output text |
   python3 -c 'import json,sys; x=json.load(sys.stdin); print({k:x[k] for k in ("phase","day","starts","startedAt","lastActivity","releaseAfter") if k in x})'
 for component in control proxy sweep; do
@@ -400,7 +399,7 @@ artifacts stay in place. Use an authorized cloud operator only after approval.
 3. **Apply the approved PHM rollout.** Add the three named managed
    statements from `infra/iam/runtime-boundary.json` to the actual live
    boundary with the account ID substituted. Preserve its existing
-   Company recovery and SSM statements. Use an operator policy that
+   compatibility recovery and SSM statements. Use an operator policy that
    permits the exact engine object's create-only upload and an installer
    policy scoped to the exact instance and custom Command document.
 
@@ -445,15 +444,15 @@ artifacts stay in place. Use an authorized cloud operator only after approval.
    watchdog poweroff. Record live evidence before marking the rollout verified.
 
 For subsequent plans on the installed stack, use the existing private stack
-inputs and `-var-file="$PWD/workspace/artifacts/phm/deployed.tfvars"`.
-That ignored file records the active Lambda ZIP, managed catalog setting,
+inputs, including the deployed hostnames, and pass the ignored tfvars file
+containing the release settings. Record the active Lambda ZIP, managed catalog setting,
 and host digest. Supply the current activation hash through the existing
 private input path.
 
 For engine rollback, stop any active lease and restore the previous Lambda
 ZIP and catalog setting through a reviewed plan. Disable
 `phm-managed.service` through authorized host access. Port 8080 continues
-to use the prior Company recovery path. Restore the previous IAM boundary
+to use the prior compatibility recovery path. Restore the previous IAM boundary
 version only after removing managed grants. The host installer keeps prior
 engine versions under `/opt/phm-managed/` and restores the prior service
 configuration if a switch fails. To roll back one application, republish

@@ -22,7 +22,10 @@ On a trusted Linux Docker daemon with `node:24-bookworm-slim` and
 fixture exercises local native execution, local Docker, and the packaged
 production origin with mock S3, DynamoDB, and Parameter Store.
 
-Review whitespace in new files and follow the approval boundaries in
+Use Chromium or another local browser to exercise registration, approval,
+startup, failure recovery, and logout after UI changes. Use a disposable
+workspace for tests and a mock provider for publication. Check whitespace
+in both tracked and new files. Follow the approval boundaries in
 [AGENTS.md](../AGENTS.md). See the [AWS runbook](../infra/README.md#local-verification)
 for Terraform validation with a mock provider.
 
@@ -38,7 +41,7 @@ bring your own app.
    Declare the app and its services, pinned source revisions or approved
    images, loopback ports and health checks, environment names and secret
    references, resource limits, lifecycle settings, and routing. The
-   [contract validator](../src/catalog.ts) defines the accepted fields.
+   [contract reference](contracts.md) documents the accepted fields.
 2. For Docker, build the pinned image with the reviewed app's Dockerfile
    and file allowlist under `workspace/packaging/<id>/`. Save its immutable
    SHA-256 image ID in the contract. For a trusted native service, put the
@@ -157,8 +160,8 @@ node infra/iam/application-policy.mjs example-app "$PHM_ACCOUNT_ID" us-east-1 wr
 
 The policies grant only `ssm:GetParameter` or `ssm:PutParameter` on the
 exact declared parameter ARNs. Use separate reader and writer profiles and
-verify they have no additional grants that broaden access. The prototype's
-EC2 and Lambda roles receive no application parameter permissions.
+verify they have no additional grants that broaden access. Legacy onboarding uses the selected operator profiles. The separate managed
+production workflow requires exact host permissions for its declared references.
 
 Use a private, interactive Bash terminal and the approved writer profile.
 Confirm the identity and account before supplying values. Disable AWS CLI

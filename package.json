@@ -11,7 +11,8 @@
     "phm:app": "node src/application-cli.ts",
     "validate:projects": "node src/cli.ts validate",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-isolation=none \"test/*.test.ts\""
+    "test": "node --test --test-isolation=none \"test/*.test.ts\"",
+    "console": "node src/console/server.ts"
   },
   "devDependencies": {
     "@types/node": "24.13.1",

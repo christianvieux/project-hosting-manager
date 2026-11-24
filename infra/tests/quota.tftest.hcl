@@ -18,6 +18,7 @@ mock_provider "aws" {
 }
 
 variables {
+  launcher_host        = "demo.example.com"
   account_id           = "123456789012"
   activation_hash      = "0000000000000000000000000000000000000000000000000000000000000000"
   host_ami_id          = "ami-0a951420c495183dc"
@@ -54,7 +55,7 @@ run "quota_and_throttling" {
 
   assert {
     condition = (
-      aws_acm_certificate.phm.domain_name == "phm-demo.christianvieuxdev.com" &&
+      aws_acm_certificate.phm.domain_name == "demo.example.com" &&
       aws_apigatewayv2_domain_name.phm.domain_name == aws_acm_certificate.phm.domain_name
     )
     error_message = "The prototype must use only its explicit demo hostname."
@@ -135,15 +136,17 @@ run "public_projects_before_dns_cutover" {
   variables {
     enable_managed_catalog = true
     enable_public_projects = true
+    project_domain         = "projects.example.com"
+    project_status_origin  = "https://www.example.com"
   }
 
   assert {
     condition = (
-      aws_acm_certificate.projects[0].domain_name == "*.projects.christianvieuxdev.com" &&
+      aws_acm_certificate.projects[0].domain_name == "*.projects.example.com" &&
       length(aws_apigatewayv2_domain_name.projects) == 0 &&
       aws_apigatewayv2_api.phm.disable_execute_api_endpoint &&
       aws_apigatewayv2_route.phm["POST /__phm/launch"].route_key == "POST /__phm/launch" &&
-      aws_lambda_function.phm["control"].environment[0].variables.PHM_PORTFOLIO_ORIGIN == "https://www.christianvieuxdev.com"
+      aws_lambda_function.phm["control"].environment[0].variables.PHM_PORTFOLIO_ORIGIN == "https://www.example.com"
     )
     error_message = "Request only the wildcard certificate before mapping; keep the administrative API and private origin."
   }

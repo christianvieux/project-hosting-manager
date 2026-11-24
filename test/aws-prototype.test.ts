@@ -12,8 +12,10 @@ const minute = 60_000;
 test('API deployment policy scopes PUT tagging to the encoded PHM hostname', async () => {
   const policy = JSON.parse(await readFile(new URL('../infra/iam/api-deployment-policy.json', import.meta.url), 'utf8'));
   const root = 'arn:aws:apigateway:us-east-1::';
-  const domain = root + '/domainnames/phm-demo.christianvieuxdev.com';
-  assert.deepEqual(policy.Statement.filter((statement: { Action: string | string[] }) =>
+  const domain = root + '/domainnames/demo.example.com';
+  assert.deepEqual(policy.Statement.map((statement: { Resource: string | string[] }) => ({ ...statement,
+    Resource: typeof statement.Resource === 'string' ? statement.Resource.replace('{{LAUNCHER_HOST}}', 'demo.example.com') : statement.Resource,
+  })).filter((statement: { Action: string | string[] }) =>
     [statement.Action].flat().includes('apigateway:PUT')), [{
     Sid: 'ManagePhmDomainTags',
     Effect: 'Allow',
@@ -227,7 +229,7 @@ test('the sweep reconciles an unexpected stop after readiness and preserves acco
   assert.equal((await store.read())?.starts, 1);
 });
 
-const host = 'phm-demo.christianvieuxdev.com';
+const host = 'demo.example.com';
 const token = 'a'.repeat(64);
 const hash = createHash('sha256').update(token).digest('hex');
 const event: GatewayEvent = {
@@ -241,7 +243,7 @@ test('activation requires a matching host, same-origin POST and the correct toke
   assert.equal(authorized({ ...event, requestContext: { domainName: host, http: { method: 'GET' } } }, host, hash), false);
   assert.equal(authorized({ ...event, headers: { ...event.headers, origin: 'https://example.com' } }, host, hash), false);
   assert.equal(authorized({ ...event, headers: { origin: `https://${host}` } }, host, hash), false);
-  assert.equal(authorized(event, 'another.projects.christianvieuxdev.com', hash), false);
+  assert.equal(authorized(event, 'another.projects.example.com', hash), false);
 });
 
 test('rotation accepts the new token and rejects the old token', () => {

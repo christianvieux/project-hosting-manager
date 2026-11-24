@@ -65,7 +65,7 @@ try {
     for (const name of ['src', 'package.json']) {
       await cp(join(root, name), join(host, name), {
         recursive: true,
-        filter: (source) => source !== join(root, 'src/application-cli.ts'),
+        filter: (source) => source !== join(root, 'src/application-cli.ts') && source !== join(root, 'src/console'),
       });
     }
     await copyFile(process.execPath, join(host, 'node'));

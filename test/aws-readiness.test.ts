@@ -12,7 +12,7 @@ import { managedOriginPort } from '../infra/runtime/releases.ts';
 
 test('scheduled readiness and proxy requests follow the active release', async t => {
   const ip = '127.0.0.2';
-  const host = 'phm-demo.christianvieuxdev.com';
+  const host = 'demo.example.com';
   const fixture = spawn(process.execPath, [fileURLToPath(new URL('../infra/host/fixture.mjs', import.meta.url))], {
     env: { ...process.env, PHM_PRIVATE_IP: ip },
     stdio: ['ignore', 'ignore', 'inherit'],

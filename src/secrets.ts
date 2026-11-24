@@ -5,6 +5,18 @@ import { runPrivateCommand } from './command.ts';
 export type SecretResolver = (parameter: string, signal: AbortSignal) => Promise<string>;
 type PrivateCommand = typeof runPrivateCommand;
 
+export async function readSecretInput() {
+  if (process.stdin.isTTY) throw new Error('Supply the secret through the hidden stdin workflow in the operations guide.');
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+    length += chunk.length;
+    if (length > 4096) throw new Error('The secret exceeds 4096 bytes.');
+    chunks.push(chunk);
+  }
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+}
+
 export function validSecret(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && !value.includes('\0')
     && Buffer.byteLength(value) <= 4096;

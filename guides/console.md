@@ -1,0 +1,131 @@
+# PHM Console
+
+Start PHM Console from a local checkout on Linux or WSL with Node.js 24.
+
+```sh
+npm run console -- init
+npm run console
+```
+
+Initialize the password once per workspace. Type it twice at the hidden
+terminal prompts, then open [http://phm.localhost:4427/](http://phm.localhost:4427/).
+Use the exact URL in a browser on the same computer. `PHM_CONSOLE_PORT` changes
+the port. Set `PHM_HOME` to an absolute workspace path before initialization
+and use the same value at launch. A standalone workspace can live outside
+the checkout.
+
+The console binds to IPv4 loopback. One password grants operator access
+to the selected workspace and the configured AWS identity. Sessions use
+an HttpOnly, Secure, host-only cookie and expire after 30 minutes of inactivity
+or eight hours total. Sign out to revoke the current session. Restarting
+revokes all sessions. For password recovery, stop the server, move
+`state/console/password.json` aside within the workspace, and rerun initialization
+in a private terminal. The workspace's Console files are owner-controlled.
+
+## Work with a local app
+
+- In **Contract editor**, create a version 1 contract or import JSON. Use
+  **Preview and edit JSON** to work directly with the schema and **Export JSON**
+  for a portable copy. The validator points to the first failing field.
+- Place a reviewed native entry under `workspace/packaging/`. **Calculate
+  entry digest** reads the SHA-256 from that file. For Docker, prepare or load
+  the reviewed image before starting.
+- After registration, open the app in **Applications** and review the contract,
+  pinned source, and executable entry or image. Use the explicit approval
+  action to permit startup. Approval binds the saved bytes and verifies the
+  referenced native file. An earlier approved fingerprint can be inspected
+  or restored from **Applications**.
+- Start locally, open the loopback URL, and review readiness and logs in
+  **Diagnostics**. Stop it through **Applications**. Compatibility registry
+  entries continue to use the [legacy CLI workflow](development.md#legacy-isolated-onboarding).
+
+The **Activity** panel tracks operations across browser refreshes and records
+interrupted console operations. Check the relevant status before repeating an
+interrupted publication or activation. CLI operations can also change the
+workspace. Reopen the application's saved contract if the Console reports a
+fingerprint conflict.
+
+## Connect to an installed AWS stack
+
+Use the authorized AWS CLI profile for the deployed account. **Settings**
+stores non-secret installation values under `state/console/` in the ignored
+workspace. Settings take effect after a restart. Launch environment values
+take precedence over saved settings.
+
+| Setting | Environment override | Example |
+| --- | --- | --- |
+| AWS CLI profile | `AWS_PROFILE` | `phm-operator` |
+| Region | `AWS_REGION` | `us-east-1` |
+| Artifact bucket | `PHM_ARTIFACT_BUCKET` | `example-phm-artifacts` |
+| Lease and catalog table | `PHM_LEASE_TABLE` | `phm-prototype-lease` |
+| EC2 instance | `PHM_INSTANCE_ID` | Instance ID from the deployed stack |
+| Launcher URL | `PHM_LAUNCHER_URL` | `https://demo.example.com` |
+| Project domain | `PHM_PROJECT_DOMAIN` | `projects.example.com` |
+
+Choose **Check production** to verify identity, the managed catalog, and the
+host and lease state. An unavailable value means the read could not be
+confirmed. For an expired IAM Identity Center session, run
+`aws sso login --profile phm-operator` and check again. Catalog and lease status
+require `dynamodb:GetItem` scoped to the corresponding rows. Host state requires
+`ec2:DescribeInstances`. Publication requires separate, scoped writes.
+[Deployment policies](../infra/iam/README.md)
+
+For administrative activation and shutdown, launch with both
+`PHM_LAUNCHER_URL` and `PHM_ACTIVATION_TOKEN_FILE` in the terminal. The latter
+is an absolute path to an owner-only regular file containing the existing
+64-character lowercase hex token. The console sends it from the local server
+only to the exact configured launcher origin.
+
+## Publish a release
+
+1. In **Deployment**, select a registered Docker application. Review
+   its source, Dockerfile, and image and test it locally.
+2. Export the single-platform release to `workspace/artifacts/`.
+   **Calculate and verify archive metadata** fills in the size, archive
+   and OCI manifest digests, and image identity. If the app declares
+   required production settings, fill those in the **Contract editor** and
+   use **Verify archive and fill metadata** there.
+3. Save and approve the final contract. In **Deployment**, supply the
+   workspace-relative archive path and confirm publication. Enable visitor
+   access only for intentionally public releases. The operator needs to add
+   or confirm the project's DNS record separately.
+4. Use **Applications** to check the published fingerprint and URL, activate,
+   and request shutdown. Use **Overview** to verify availability, the
+   active lease, and shutdown deadlines. Confirm manual unpublication
+   separately. It removes future selection and visitor access, while the
+   existing lease follows its own lifecycle.
+
+The [terminal walkthrough](operations.md#publish-a-managed-application)
+covers the Docker export, local smoke test, and AWS sequence.
+
+## Environment and secrets
+
+Use ordinary names in `environment.required`. Values entered in
+**Applications** apply to the next app start from the console. Values from
+the operator's environment can satisfy the same names on the command line.
+Production values come from `release.production.settings` in the approved
+contract. Use harmless values in both places, such as `APP_MODE=demo`.
+
+Declare a secret reference in the editor and enter the actual value in
+**Applications**. Enable the reference's local file flag to use
+`secrets/<id>/<NAME>` with mode `0600`. For AWS, select **AWS Parameter
+Store** and an authorized writer profile with CLI history disabled. The
+production runtime supplies references as `<NAME>_FILE` in the container.
+The app should read that file. To rotate a value, select the replacement
+option, confirm the write, then start a fresh session with the updated value.
+Saved secret values are write-only in the console.
+
+## Diagnose a failure
+
+| Symptom | Check |
+| --- | --- |
+| App fails validation | Open the indicated field and compare its accepted values in the [contract reference](contracts.md). |
+| App starts but stays unhealthy | Check the status expected by the health route, configured port, and local logs. Review the saved settings and declared secret files. |
+| Docker fails to start | Check Engine 28 or later, the local socket, and whether the pinned image exists. Rebuild or load the reviewed image if required. |
+| Production host is busy or quota is exhausted | Check the active lease and its deadline. The two-start allowance resets at midnight UTC. |
+| AWS identity works but a status read or write fails | Verify the intended stack and ask the operator to check the exact role action and resource. |
+| A production release fails startup | Check the lease diagnostics. Ask an authorized host operator to inspect `journalctl -b -u phm-managed.service`. Production Docker logs are disabled when the contract declares secrets. |
+| Runtime logs require operator access | Use the terminal on the authorized system. The console reads native logs and logs from eligible Docker sessions when the contract declares no environment settings or secret references. |
+
+Keep the Console local. Existing production launcher and visitor routes serve
+applications, while the Console's administrative API stays on loopback.

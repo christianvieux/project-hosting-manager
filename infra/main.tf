@@ -20,7 +20,17 @@ provider "aws" {
 
 variable "aws_profile" {
   type    = string
-  default = "phm-admin"
+  default = null
+}
+
+variable "launcher_host" {
+  type        = string
+  nullable    = false
+  description = "Existing or newly approved regional HTTPS launcher hostname."
+  validation {
+    condition     = can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.launcher_host))
+    error_message = "Supply a lowercase DNS hostname without a scheme, port, or path."
+  }
 }
 
 variable "account_id" {
@@ -105,7 +115,7 @@ variable "aws_cli_sha256" {
 
 locals {
   name       = "phm-prototype"
-  host       = "phm-demo.christianvieuxdev.com"
+  host       = var.launcher_host
   private_ip = "10.86.1.10"
   bundle     = var.bootstrap_bundle_path != null ? var.bootstrap_bundle_path : "${path.module}/../.phm/aws/host.tar.gz"
   lambda_zip = var.lambda_bundle_path != null ? var.lambda_bundle_path : "${path.module}/../.phm/aws/lambda.zip"
