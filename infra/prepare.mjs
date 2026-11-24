@@ -3,17 +3,17 @@ import { chmod, cp, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
-import { readContract, validateContract } from '../src/catalog.ts';
+import { validateContract } from '../src/catalog.ts';
+import { dataDirectory, storageDirectory } from '../src/paths.ts';
 import { loadReleaseCatalog } from './runtime/releases.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 const lambdaOnly = args[0] === '--lambda-only';
-const includeCompany = args.length === 1 && args[0] === '--include-company';
-if (!(args.length === 0 || includeCompany || (lambdaOnly && args.length === 2))) {
-  throw new Error('Usage: node infra/prepare.mjs [--include-company | --lambda-only <reviewed-catalog.json>]');
+if (!(args.length === 0 || (lambdaOnly && args.length <= 2))) {
+  throw new Error('Usage: node infra/prepare.mjs [--lambda-only [legacy-catalog.json]]');
 }
-const output = process.env.PHM_BUNDLE_DIR ?? join(root, lambdaOnly ? '.phm/recipe-lambda' : '.phm/aws');
+const output = storageDirectory(process.env.PHM_BUNDLE_DIR ?? join(dataDirectory(), 'artifacts', 'phm'), 'PHM_BUNDLE_DIR');
 if (process.platform !== 'linux' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24') {
   throw new Error('Prepare the Ubuntu x86-64 host bundle with a trusted Linux x86-64 Node.js 24 binary.');
 }
@@ -31,7 +31,7 @@ try {
   }
   for (const file of ['handler.mjs', 'launcher.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
   const entries = ['handler.mjs', 'launcher.html', 'lease.mjs', 'routing.mjs', 'releases.mjs', 'lifecycle.mjs'];
-  if (lambdaOnly) {
+  if (lambdaOnly && args[1]) {
     const text = await readFile(args[1], 'utf8');
     const input = JSON.parse(text);
     const contracts = Array.isArray(input) ? input.map(validateContract) : undefined;
@@ -71,15 +71,15 @@ try {
     await copyFile(process.execPath, join(host, 'node'));
     await chmod(join(host, 'node'), 0o755);
     await copyFile(join(root, 'infra/host/fixture.mjs'), join(host, 'fixture.mjs'));
-    if (includeCompany) {
-      const { contract } = await readContract('company-website');
-      const image = contract.services[0].image;
-      if (!image || contract.runtime.mode !== 'docker') throw new Error('Expected the legacy recovery image.');
-
-      execFileSync('docker', ['image', 'save', '--output', join(host, 'company-website.tar'), image], { stdio: 'inherit' });
+    for (const [directory, files] of [
+      ['infra/host', ['managed.ts', 'loopback-bridge.ts', 'phm-managed.service', 'release-origin.ts', 'verify-release.ts', 'production-archive.ts']],
+      ['infra/runtime', ['lease.ts', 'releases.ts', 'routing.ts']],
+    ]) {
+      await mkdir(join(host, directory), { recursive: true });
+      for (const file of files) await copyFile(join(root, directory, file), join(host, directory, file));
     }
     execFileSync('tar', [
-      '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
+      '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '--mode=u+rwX,go+rX,go-w',
       '-C', host, '-czf', join(work, 'host.tar.gz'), '.',
     ], { stdio: 'inherit' });
     await rename(join(work, 'host.tar.gz'), join(output, 'host.tar.gz'));

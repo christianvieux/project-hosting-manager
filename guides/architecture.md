@@ -1,47 +1,79 @@
 # Architecture
 
-PHM runs approved applications and owns startup, readiness, diagnostics, and
-shutdown. Local operators choose a JSON contract. Public traffic uses the
-existing token-gated launcher and one DynamoDB lease for the shared EC2 host.
+PHM validates and runs approved application contracts. Local operators choose
+a JSON contract in the workspace. AWS operators use the existing token-gated
+launcher and shared EC2 lease.
 
-| Responsibility | Location |
+| Responsibility | Implementation |
 | --- | --- |
-| Shared JSON contract validation and release approval | [Catalog engine](../src/catalog.ts) |
-| Native and Docker lifecycle | [Local runtime](../src/portable.ts) and [existing Docker runtime](../src/local-runtime.ts) |
-| File and S3 provider, archive verification, bounded cache | [Artifact provider](../src/artifacts.ts) and [host archive verifier](../infra/host/verify-release.ts) |
-| Source pins, packaging, app overlays, release definitions | Ignored `workspace/catalog/`, `workspace/packaging/`, and `workspace/artifacts/` |
-| Lease, activation, isolation, and HTTP forwarding | [Lambda runtime](../infra/runtime) |
+| Contract validation, registration, and exact-byte approval | [Catalog](../src/catalog.ts) |
+| Local native execution and local Docker | [Local runtime](../src/portable.ts) |
+| Docker construction and HTTP health checks | [Shared runtime](../src/contract-docker.ts) |
+| Production publication and immutable artifacts | [Publisher](../src/publication.ts) and [artifact provider](../src/artifacts.ts) |
+| Production Docker and private origin | [Managed host](../infra/host/managed.ts) |
+| Lease, quota, readiness, and public HTTP forwarding | [Control plane](../infra/runtime/handler.mjs) |
 
-PHM resolves its default workspace from the checkout even if you invoke
-the CLI from a different directory. Set an absolute `PHM_HOME` to use
-another workspace. A managed Linux host can set `PHM_HOME=/var/lib/phm`
-without a source checkout.
+## From Start to an HTTP response
 
-- The [workspace layout](../workspace/README.md) separates reviewed inputs
-  from runtime state, logs, and owner-only secret files. Keeping app files
-  outside the tracked engine lets the operator update an app without
-  changing PHM.
-- Version 1 contracts identify services, source or image pins, loopback
-  startup and health settings, lifecycle, secret references, and optional
-  release metadata. The filesystem provider loads local contracts. The
-  S3 provider reads a content-addressed contract or artifact from the
-  existing private bucket.
-- PHM checks the approved contract and entry digest before running a local
-  driver. Native mode runs a reviewed Node entry as the current user with
-  argument arrays, a private stop socket, bounded logs, and a Node heap
-  limit. It relies on the reviewed code to honor loopback binding. Docker
-  runs pinned images and remains the production runtime.
-- Simple Docker contracts can start directly. Reviewed drivers configure
-  existing multi-service apps and disposable databases. Docker stores
-  MongoDB in named volumes. The other local state lives under
-  `workspace/state/portfolio/`. Production secrets come from SSM
-  Parameter Store.
+The web launcher stays available while the server is off. API Gateway is
+the HTTPS front door. It calls small AWS-hosted functions, called Lambdas,
+which read the catalog and manage the session. When an operator starts an
+app, the controller writes a lease to DynamoDB. A lease is the record of
+who holds the shared host, which release it can serve, and when the session
+must end. The lease prevents two apps from claiming the same host at once.
 
-The AWS launcher pins a selected release to the existing atomic lease. API
-Gateway and Lambda forward `/app` to the matching private origin. The
-1 MiB proxy cap remains. File Sharing will send production file bytes directly
-to approved object storage. The daily limit remains two starts per UTC day,
-with a 20-minute idle timeout, a 60-minute maximum, a one-minute sweep, and an
-independent host watchdog.
+EC2 is the virtual machine that runs Docker. It downloads the approved
+image from S3, AWS object storage, and starts the app. A private listener on
+the host accepts requests for the pinned release. The proxy Lambda checks
+the lease and forwards browser traffic to that listener. The one-minute
+sweep checks for expired sessions and asks EC2 to stop when a session ends.
 
-See [operations](operations.md) for the CLI and release workflow.
+## Contracts and storage
+
+The local catalog lives under `workspace/catalog/`. Reviewed app source,
+packaging, overlays, artifacts, and credentials live under the ignored
+workspace or the configured production provider. Set an absolute `PHM_HOME`
+to use a different workspace. Local native entries run as the current user
+with a digest check, argument array, private stop socket, and bounded logs.
+Docker uses immutable image identities. Existing multi-service or custom
+local drivers continue to run from reviewed workspace code.
+
+For production, the publisher uploads the exact approved contract and
+verified Docker archive to content-addressed keys in the existing private
+S3 bucket. It then conditionally updates a separate `catalog` row in the
+existing DynamoDB table. Activation takes a snapshot of the selected
+contract digest, archive digest, cookie allowance, and lifecycle limits
+in the existing `host` lease row. Publication, unpublication, and rollback
+change future selections. Active sessions keep the original snapshot.
+
+## Production execution
+
+The managed systemd service reads the lease and verifies the exact contract,
+archive, image, and source pin before startup. The shared Docker runtime
+uses a read-only filesystem, UID 1000, resource limits, and a disabled
+container network. A small PHM bridge enters that network namespace to
+connect its loopback app to a private Unix socket. App configuration comes
+from the approved contract. Declared SecureStrings are exposed as read-only
+files backed by host tmpfs. The host role receives app secret access by
+exact parameter ARN when required.
+
+The proxy sends managed requests to the new private origin on port 8081, with
+a release and activation identity. The original 8080 listener, bootstrap,
+Company Website, and fixture recovery procedure remain available. A stopped,
+expired, mismatched, or unhealthy managed session fails closed. Public apps
+serve `/app` on the shared demo hostname. The HTTP proxy bounds request and
+response bodies to 1 MiB and restricts managed cookies to approved names
+and scope. Approved app code shares that browser origin across sessions.
+
+The two-start UTC daily budget, existing boot and stop fences, 20-minute
+idle and 60-minute runtime ceilings, and one-minute sweep apply. Contracts
+can request shorter limits. A separate systemd timer requests guest poweroff
+at 65 minutes from boot. EC2 maps guest poweroff to a stop, and the sweep
+then reconciles the lease. The existing EC2 host and storage services put
+the light-usage cost target near $3 per month.
+
+The managed profile supports one self-contained Linux x86-64 HTTP container.
+Application databases, persistence, outbound access, and app-specific
+network configuration belong to separately reviewed app infrastructure.
+See [operations](operations.md#publish-a-managed-application) for the
+onboarding steps.

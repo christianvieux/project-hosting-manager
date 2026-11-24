@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, utimes } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, statfs, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runPrivateCommand } from './command.ts';
-import { parseContract, privateFile, shaPattern, type Contract } from './catalog.ts';
+import { parseContract, shaPattern, type Contract } from './catalog.ts';
 import { dataDirectory, storageDirectory } from './paths.ts';
 
 const MiB = 1024 ** 2;
@@ -17,16 +17,24 @@ async function digest(path: string) {
   return hash.digest('hex');
 }
 
-function bucket() {
+export function artifactBucket() {
   const value = process.env.PHM_ARTIFACT_BUCKET ?? '';
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(value)) throw new Error('Set PHM_ARTIFACT_BUCKET to the approved private S3 bucket.');
   return value;
 }
 
+export const contractKey = (checksum: string) => 'contracts/' + checksum + '.json';
+export const archiveKey = (id: string, checksum: string) => 'host/apps/' + id + '/' + checksum + '.tar.gz';
+
+export function awsEnvironment() {
+  return { ...process.env, AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true', AWS_PAGER: '', AWS_CLI_AUTO_PROMPT: 'off' };
+}
+
 async function getObject(key: string, path: string, bytes: number) {
   // GET Range bounds writes even if an object was incorrectly published.
-  await runPrivateCommand('aws', ['s3api', 'get-object', '--no-cli-pager', '--bucket', bucket(), '--key', key,
-    '--range', 'bytes=0-' + bytes, path], { env: process.env, signal: AbortSignal.timeout(120_000) });
+  await runPrivateCommand('aws', ['s3api', 'get-object', '--no-cli-pager', '--bucket', artifactBucket(), '--key', key,
+    '--range', 'bytes=0-' + bytes, path], { env: awsEnvironment(), signal: AbortSignal.timeout(120_000) });
+  await chmod(path, 0o600);
 }
 
 export async function readS3Contract(checksum: string) {
@@ -36,8 +44,10 @@ export async function readS3Contract(checksum: string) {
   const work = await mkdtemp(join(root, 'contract-'));
   try {
     const path = join(work, 'contract');
-    await getObject('contracts/' + checksum + '.json', path, 64 * 1024);
-    const bytes = await privateFile(path, 64 * 1024);
+    await getObject(contractKey(checksum), path, 64 * 1024);
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > 64 * 1024) throw new Error('S3 contract is not a bounded regular file.');
+    const bytes = await readFile(path);
     if (createHash('sha256').update(bytes).digest('hex') !== checksum) throw new Error('S3 contract digest mismatch.');
     return parseContract(bytes);
   } finally { await rm(work, { recursive: true, force: true }); }
@@ -86,7 +96,7 @@ export async function cacheArtifact(contract: Contract) {
     }
     const pending = join(directory, '.download-' + randomUUID());
     try {
-      const key = 'host/apps/' + contract.id + '/' + filename;
+      const key = archiveKey(contract.id, archiveSha256);
       const fileDirectory = process.env.PHM_ARTIFACT_DIR;
       if (fileDirectory) {
         const source = join(storageDirectory(fileDirectory, 'PHM_ARTIFACT_DIR'), key);

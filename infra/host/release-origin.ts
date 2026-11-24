@@ -3,7 +3,8 @@ import { isIPv4 } from 'node:net';
 import { activationIdentity, releaseIdentity, type Release } from '../runtime/releases.ts';
 import { bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
 
-export function createReleaseOrigin(release: Release, publicHost: string, backend: number | string, activation?: string) {
+export function createReleaseOrigin(release: Release, publicHost: string, backend: number | string,
+  activation?: string, ready?: () => Promise<boolean>) {
   const releaseId = releaseIdentity(release.project, release.archiveSha256);
   const identity = activation === undefined ? releaseId : activationIdentity(releaseId, activation);
   const host = URL.parse(`https://${publicHost}`);
@@ -21,6 +22,11 @@ export function createReleaseOrigin(release: Release, publicHost: string, backen
     }
     res.setHeader(releaseHeader, identity);
     const [rawPath, query = ''] = req.url.split(/\?(.*)/s, 2);
+    if (rawPath === '/__ready' && ready) {
+      const healthy = await ready().catch(() => false);
+      res.writeHead(healthy ? 200 : 503, { 'cache-control': 'no-store' }).end();
+      return;
+    }
     let bytes = 0;
     const chunks: Buffer[] = [];
     try {

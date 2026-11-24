@@ -3,10 +3,10 @@ import { DynamoDBClient, GetItemCommand, PutItemCommand } from '@aws-sdk/client-
 import { EC2Client, DescribeInstancesCommand, StartInstancesCommand, StopInstancesCommand } from '@aws-sdk/client-ec2';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { createController, isLive, isSameActivation, recordReadyOrActivity } from './lease.mjs';
-import { activationIdentity, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog } from './releases.mjs';
+import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort } from './releases.mjs';
 import { authorized, forward, json } from './routing.mjs';
 
-const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION } = process.env;
+const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG } = process.env;
 const ddb = new DynamoDBClient({ maxAttempts: 1 });
 const ec2 = new EC2Client({ maxAttempts: 1 });
 const lambda = new LambdaClient({ maxAttempts: 1 });
@@ -61,17 +61,27 @@ function bundledReleaseCatalog() {
   }
 }
 const releases = loadReleaseCatalog(process.env.PHM_RELEASE_CATALOG ?? bundledReleaseCatalog());
+async function currentCatalog() {
+  if (PHM_MANAGED_CATALOG !== '1') return releases;
+  const result = await send(ddb, new GetItemCommand({
+    TableName: TABLE, Key: { pk: { S: catalogKey } }, ConsistentRead: true,
+  }));
+  return loadReleaseCatalog(result.Item?.catalog.S, true);
+}
 const label = (id) => id.split(/-+/).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
-const choices = releases.size ? [legacyProject, ...[...releases.keys()].sort()].map((id) =>
-  `<option value="${id}">${label(id)}</option>`).join('') : '';
-const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8').replace('<!-- application selector -->',
-  choices ? `<label>Application <select id="project">${choices}</select></label>` : '');
+const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8');
 
 export async function control(event) {
   if (event.requestContext.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
   if (event.requestContext.http.method === 'GET' && event.rawPath === '/') {
+    let catalog;
+    try { catalog = await currentCatalog(); }
+    catch (error) { reportError('catalog_failed', error); }
+    const choices = catalog?.size ? [legacyProject, ...[...catalog.keys()].sort()].map(id =>
+      `<option value="${id}">${label(id)}</option>`).join('') : '';
     return {
-      statusCode: 200, body: launcher,
+      statusCode: 200, body: launcher.replace('<!-- application selector -->',
+        choices ? `<label>Application <select id="project">${choices}</select></label>` : ''),
       headers: {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
         'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
@@ -86,7 +96,8 @@ export async function control(event) {
       return json(202, { state: 'stopping' });
     }
     if (event.rawPath === '/__phm/start') {
-      const target = chooseRelease(releases, event.headers?.['x-phm-project']);
+      const project = event.headers?.['x-phm-project'];
+      const target = chooseRelease(project === undefined || project === legacyProject ? releases : await currentCatalog(), project);
       if (!target) return json(404, { code: 'APPLICATION_UNAVAILABLE', error: 'application unavailable' });
       const result = await controller.activate(target.release);
       if (result === 'daily limit') {
@@ -142,11 +153,12 @@ export async function proxy(event) {
     const origin = target.origin && {
       ...target.origin, identity: activationIdentity(target.origin.identity, lease.activation),
     };
+    const port = target.release?.contractSha256 ? managedOriginPort : 8080;
     if (scheduled || status) {
       let reason = 'unexpected_http_status';
       const response = await forward({
         requestContext: { domainName: PROJECT_HOST, http: { method: 'GET' } }, rawPath: '/__ready',
-      }, PRIVATE_IP, 8080, (failure) => { reason = failure; }, origin);
+      }, PRIVATE_IP, port, (failure) => { reason = failure; }, origin);
       if (response.statusCode !== 200) {
         if (scheduled) audit({ event: 'readiness_failed', status: response.statusCode, reason });
         return scheduled ? undefined : json(200, { state: waiting(lease) });
@@ -167,7 +179,7 @@ export async function proxy(event) {
       return scheduled ? undefined : readyStatus(target.release);
     }
     if (lease.lastActivity === undefined) return json(503, { state: 'starting', launcher: '/' });
-    const response = await forward(event, PRIVATE_IP, 8080, undefined, origin);
+    const response = await forward(event, PRIVATE_IP, port, undefined, origin);
     if (target.origin && !isSameActivation(await store.read(), lease, Date.now())) {
       return json(503, { error: 'application unavailable' });
     }

@@ -50,6 +50,7 @@ test('loads the documented example and renders exact, separate Parameter Store g
   t.after(() => Promise.all([workspace, registry].map(path => rm(path, { force: true, recursive: true }))));
   await Promise.all(['src', 'infra/iam'].map((name) => mkdir(join(workspace, name), { recursive: true })));
   await Promise.all([
+    cp(new URL('src/catalog.ts', root), join(workspace, 'src/catalog.ts')),
     cp(new URL('src/config.ts', root), join(workspace, 'src/config.ts')),
     cp(new URL('src/paths.ts', root), join(workspace, 'src/paths.ts')),
     cp(new URL('infra/iam/application-policy.mjs', root), join(workspace, 'infra/iam/application-policy.mjs')),

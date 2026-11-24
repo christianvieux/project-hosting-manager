@@ -1,0 +1,29 @@
+[Unit]
+Description=PHM managed Docker origin
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/phm-managed.env
+Environment=PHM_HOME=/var/lib/phm-managed PHM_CACHE_PROTECTED=none
+Environment=AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+StateDirectory=phm-managed
+StateDirectoryMode=0700
+RuntimeDirectory=phm-managed
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+ExecStart=/opt/phm-managed/current/node /opt/phm-managed/current/infra/host/managed.ts
+ExecStopPost=/opt/phm-managed/current/node /opt/phm-managed/current/infra/host/managed.ts --cleanup
+Restart=on-failure
+RestartSec=10s
+KillMode=mixed
+TimeoutStopSec=75s
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -7,6 +7,10 @@ const bootLimit = 5 * minute;
 const limits = { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 };
 const stopGrace = minute;
 const dailyStarts = 2;
+const leaseLimits = (lease: Lease) => ({
+  idleTimeoutMinutes: lease.release?.idleTimeoutMinutes ?? limits.idleTimeoutMinutes,
+  maxRuntimeMinutes: lease.release?.maxRuntimeMinutes ?? limits.maxRuntimeMinutes,
+});
 
 export type Lease = {
   version: string;
@@ -33,7 +37,7 @@ type Compute = {
 
 export function isLive(lease: Lease | undefined, now: number): lease is Lease & { startedAt: number } {
   return lease?.phase === 'active' && lease.startedAt !== undefined
-    && lifecycleDeadline(limits, lease.startedAt, lease.lastActivity, now).remainingMs > 0
+    && lifecycleDeadline(leaseLimits(lease), lease.startedAt, lease.lastActivity, now).remainingMs > 0
     && (lease.lastActivity !== undefined || now < lease.startedAt + bootLimit);
 }
 
@@ -109,7 +113,7 @@ export function createController(
       let reason = previous?.phase === 'stopping' ? 'stop_retry' : 'unleased_host';
       if (previous?.phase === 'active' && previous.startedAt !== undefined) {
         reason = previous.lastActivity === undefined ? 'startup_timeout'
-          : lifecycleDeadline(limits, previous.startedAt, previous.lastActivity, at).reason.replaceAll(' ', '_');
+          : lifecycleDeadline(leaseLimits(previous), previous.startedAt, previous.lastActivity, at).reason.replaceAll(' ', '_');
       }
       await stop(previous, state, reason);
     },
@@ -128,5 +132,6 @@ export function isSameActivation(current: Lease | undefined, earlier: Lease, now
   return isLive(current, now) && current.startedAt === earlier.startedAt
     && current.activation === earlier.activation
     && current.release?.project === earlier.release?.project
-    && current.release?.archiveSha256 === earlier.release?.archiveSha256;
+    && current.release?.archiveSha256 === earlier.release?.archiveSha256
+    && current.release?.contractSha256 === earlier.release?.contractSha256;
 }

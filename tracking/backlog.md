@@ -1,24 +1,19 @@
 # PHM backlog
 
-The [handoff](handoff.md) records source pins and verification. The [public release checklist](../guides/public-release-checklist.md) lists the operator approvals and exact release steps. Use the [local launcher guide](../guides/local-portfolio.md) to explore the four apps.
+The standalone production milestone is complete for the supported workflow.
+See the [handoff](handoff.md) for live evidence and the last observed AWS
+state. These checks are for future approved sessions.
 
-| ID | Owner and scope | Status | Next action and completion evidence |
-| --- | --- | --- | --- |
-| SEC-001 | AWS account owner / File Sharing API | Blocked | Confirm the legacy access keys were revoked at their issuer, or revoke them if still active. Review usage and affected resources through authorized IAM and CloudTrail access. Record revocation and review without recording key material. |
-| SEC-002 | MongoDB and application owners / Recipe and Famous Quotes | Blocked | Confirm retirement of exposed database users and historical sessions, and register independently scoped replacement values through an approved SecureString workflow. Record issuer-side completion and an authenticated TLS read/write for each app. |
-| ARCH-001 | PHM / application catalog | Verified local | The five app packages and contracts are under the ignored workspace. The shared CLI recognizes all four existing portfolio containers, starts and stops isolated native and Docker apps, and renders external release bindings for Lambda. Production provider activation and catalog publication require a separate authorized rollout. |
-| HOST-002 | PHM / service selection | Verified local | The launcher and activation handler select an approved release, the lease pins it, and the private origin requires its identity. Tests cover token authorization, the shared start slot, a mismatched origin, scoped cookies, and a stop during a request. Live cutover and recovery require an authorized host install and selector rollout. |
-| HOST-003 | PHM / host artifact delivery | Verified local | The installer and policy renderers bind a conditional S3 write and exact archive read to the inspected image, source commit, and live lease. Local transition tests cover interruption, startup failure, rollback, and cleanup. The SSM document and live cutover still require separate approval. |
-| HOST-004 | PHM / app isolation | Blocked | Local Recipe passes authenticated MongoDB TLS and Secure cookies with Docker networking disabled. Approve the two SecureString reads, key access, and a single database endpoint compatible with PHM egress. Verify trust and isolation on the live host. |
-| HOST-005 | PHM / host lifecycle | Active | Use a separately authorized lease to exercise live rollback and, in a separate exercise, watchdog poweroff. Record restored readiness and an independent EC2 stopped check. The configured timer and scheduled sweep were checked in AWS. |
-| OPS-002 | PHM operator | Blocked | Have an authorized reader provide the lease phase and starts for the current UTC day. `phm-admin` lacked DynamoDB GetItem and control log read access. Inspect the pinned SSM document and runtime boundary default version through authorized read access before a new delivery. |
-| APP-001 | Recipe / `christianvieux/GA_Project_2_Recipe` | Verified local | The pinned archive passed verification. Signup, login, CRUD, ownership, pagination, and restart passed with authenticated TLS through the Unix relays. Public release requires a fresh user and signing secret, approved fixed TLS endpoint and egress, effective IAM and KMS access, approved SSM installation, and live acceptance. |
-| APP-002 | Famous Quotes / frontend and API owners | Verified local | Chromium verified mobile assets, login errors, owner-only CRUD, sessions after restart, and logout. HTTP tests verified registration excludes password hashes, startup requires a signing key, and list responses are capped. Local browser launcher is ready. Runtime supports an HTTPS origin and authenticated TLS config. Public rollout requires scoped TLS MongoDB, fresh secrets, rate limits, and a reviewed installer. |
-| APP-003 | Chapterlist / frontend and API owners | Verified local | Chromium exercised account handling, CSRF, reading progress and favorites, owner-scoped reviews, logout, and persistence after SQLite backup and restore into a restarted container. Public rollout requires approval of durable SQLite storage and backup ownership, a clean catalog seed, a fresh signing key, rate limits, and a reviewed host installer. |
-| APP-004 | File Sharing / frontend and API owner | Verified local, public transfers pending | The pinned Next.js frontend and .NET 10 API uploaded and downloaded 1,100,000 matching bytes in Chromium across a restart. Local storage is disposable. Public transfers require identity, scoped S3 and DynamoDB adapters, and the approved direct-storage workflow. |
-| DOC-001 | PHM / architecture | Completed | Map the control plane, host isolation, and packaging responsibilities in [architecture](../guides/architecture.md). |
-| DOC-002 | PHM / operations | Completed | Link the established cloud runbook from [operations](../guides/operations.md), with verification and approval boundaries. |
-| DOC-003 | PHM / development | Completed | Document the pinned Recipe build and database acceptance in [development](../guides/development.md). |
-| DOC-004 | PHM / local documentation | Completed | The README introduces PHM and links to the workspace, CLI, architecture, local portfolio, and AWS procedures. |
-| ENG-001 | PHM / Git publication | Ready for review | Review `feat/recipe-host-delivery` as a separate draft targeting `feat/recipe-local-acceptance`. The Recipe-only review patch stays in `.phm/review/`. [Draft PR #1](https://github.com/christianvieux/project-hosting-manager/pull/1) |
-| ENG-002 | TrackFusionWeb / wording cleanup | Deferred | Use a separately authorized TrackFusionWeb session. |
+| ID | Priority | Change risk | Status | Area and purpose | Completion evidence and next action |
+| --- | --- | --- | --- | --- | --- |
+| HOST-005 | Low | Medium | Watchdog firing verified live | Host lifecycle. Confirm the full configured watchdog interval. | The installed timer powered off the guest on a shortened deadline. Schedule a bounded exercise of the full 65-minute interval only when needed. |
+| HOST-004 | When needed | Medium | Verified local with mock provider | Production secrets. Confirm a declared SecureString arrives as a read-only file. | Isolation passed on EC2. For a future approved release that needs a secret, grant exact parameter access and verify delivery without logging the value. |
+| OPS-003 | When needed | High | Recovery listener verified live | Legacy recovery. Exercise the separate command that restores the original fixture. | Company recovery served HTTPS and rollback inputs are retained. Review the pinned SSM command and verify an independent stopped check during an authorized exercise. |
+
+## Separate portfolio work
+
+Portfolio application deployment is paused. The
+[public release checklist](../guides/public-release-checklist.md) tracks
+its approval and security gates. The
+[local portfolio guide](../guides/local-portfolio.md) covers existing
+workspace packages. Older verification records remain in Git history.

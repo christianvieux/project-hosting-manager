@@ -5,12 +5,13 @@ import { lstat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { releaseIdentity, type Release } from '../runtime/releases.ts';
 
-export type ExpectedImage = Release & { image: string; repository: string; revision: string };
+export type ExpectedImage = Release & { image: string; repository: string; revision: string; localImage?: string;
+  secretNames?: string[] };
 const exec = promisify(execFile);
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 
-function requireMatch(ok: unknown): asserts ok {
-  if (!ok) throw new Error('Archive does not match the approved release image.');
+function requireMatch(ok: unknown, field = 'digest or metadata'): asserts ok {
+  if (!ok) throw new Error('Archive does not match the approved release image (' + field + ').');
 }
 
 function blob(digest: string): string {
@@ -18,7 +19,7 @@ function blob(digest: string): string {
   return 'blobs/sha256/' + digest.slice(7);
 }
 
-export async function verifyReleaseArchive(archive: string, expected: ExpectedImage): Promise<void> {
+export async function verifyReleaseArchive(archive: string, expected: ExpectedImage) {
   releaseIdentity(expected.project, expected.archiveSha256);
   const repository = URL.parse(expected.repository);
   requireMatch(digestPattern.test(expected.image) && /^[a-f0-9]{40}$/.test(expected.revision)
@@ -42,31 +43,39 @@ export async function verifyReleaseArchive(archive: string, expected: ExpectedIm
     }
   }
 
-  const tag = `phm/${expected.project}/web:${expected.revision}`;
+  const tag = expected.localImage ? `phm-managed/${expected.project}:${expected.revision}`
+    : `phm/${expected.project}/web:${expected.revision}`;
   const index = await readJson('index.json');
-  requireMatch(index.schemaVersion === 2 && Array.isArray(index.manifests) && index.manifests.length === 1);
+  requireMatch(index.schemaVersion === 2 && Array.isArray(index.manifests) && index.manifests.length === 1, 'image index');
   const [entry] = index.manifests;
-  requireMatch(entry?.digest === expected.image && entry.platform?.os === 'linux'
-    && entry.platform.architecture === 'amd64');
+  requireMatch(entry?.digest === expected.image && (!entry.platform || (entry.platform.os === 'linux'
+    && entry.platform.architecture === 'amd64')), 'manifest digest or platform');
   const manifest = await readJson(blob(expected.image), expected.image);
-  requireMatch(manifest.schemaVersion === 2 && digestPattern.test(manifest.config?.digest));
+  requireMatch(manifest.schemaVersion === 2 && digestPattern.test(manifest.config?.digest), 'image manifest');
+  if (expected.localImage) requireMatch(
+    manifest.config.digest === expected.localImage || expected.image === expected.localImage, 'local image identity');
   const layout = await readJson('manifest.json');
   requireMatch(Array.isArray(layout) && layout.length === 1 && layout[0]?.Config === blob(manifest.config.digest)
     && Array.isArray(layout[0]?.RepoTags) && layout[0].RepoTags.length === 1 && layout[0].RepoTags[0] === tag
     && Array.isArray(layout[0].Layers) && Array.isArray(manifest.layers)
     && layout[0].Layers.length === manifest.layers.length
-    && manifest.layers.every((layer: { digest: string }, i: number) => layout[0].Layers[i] === blob(layer.digest)));
+    && manifest.layers.every((layer: { digest: string }, i: number) => layout[0].Layers[i] === blob(layer.digest)), 'Docker archive layout');
   const config = await readJson(blob(manifest.config.digest), manifest.config.digest);
   requireMatch(config.architecture === 'amd64' && config.os === 'linux'
     && /^[1-9][0-9]*(?::[1-9][0-9]*)?$/.test(config.config?.User)
     && config.config?.Labels?.['org.opencontainers.image.source'] === expected.repository
     && config.config.Labels['org.opencontainers.image.revision'] === expected.revision
     && Object.keys(config.config.Volumes ?? {}).length === 0
-    && (config.config.Env ?? []).every((entry: string) =>
-      typeof entry === 'string' && !/(?:TOKEN|SECRET|PASSWORD|ACCESS_KEY|AWS_|MONGODB_URI)/i.test(entry.split('=', 1)[0])));
+    && (config.config.Env ?? []).every((entry: string) => {
+      if (typeof entry !== 'string') return false;
+      const [name] = entry.split('=', 1);
+      return !expected.secretNames?.includes(name)
+        && !/(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|AWS_|_URI$)/i.test(name);
+    }), 'image platform, user, source labels, volumes, or environment');
   const final = await lstat(archive, { bigint: true });
   requireMatch(initial.dev === final.dev && initial.ino === final.ino && initial.size === final.size
     && initial.mtimeNs === final.mtimeNs && initial.ctimeNs === final.ctimeNs);
+  return { tag, imageIds: [expected.image, manifest.config.digest] as string[] };
 }
 
 if (import.meta.main) {

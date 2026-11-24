@@ -1,0 +1,51 @@
+import { request } from 'node:http';
+import { setTimeout as pause } from 'node:timers/promises';
+import type { Contract } from './catalog.ts';
+import type { DockerCommand } from './docker.ts';
+
+export async function probeContract(contract: Contract, socketPath?: string, signal?: AbortSignal) {
+  const { port, health } = contract.services[0];
+  const deadline = AbortSignal.timeout(1200);
+  return new Promise<string>(resolve => {
+    const probe = request({
+      ...(socketPath ? { socketPath } : { host: '127.0.0.1', port }),
+      path: health!.path, agent: false, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    }, response => {
+      response.destroy();
+      resolve(response.statusCode === health!.status ? 'ready' : 'unexpected HTTP ' + response.statusCode);
+    });
+    probe.on('error', () => resolve('health endpoint unreachable'));
+    probe.end();
+  });
+}
+
+export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true) {
+  for (let attempt = 0; attempt < 30 && await alive(); attempt++) {
+    if (await readiness() === 'ready' && await alive()) return;
+    await pause(300);
+  }
+  throw new Error('Application failed its startup health check.');
+}
+
+export async function startContractContainer(docker: DockerCommand, contract: Contract,
+  { name, label, network, environment, mount, logs = true, signal, image = contract.services[0].image! }: {
+    name: string; label: string; network: string[]; environment: string[]; mount?: string; logs?: boolean;
+    signal?: AbortSignal; image?: string;
+  }) {
+  const service = contract.services[0];
+  const port = service.containerPort ?? service.port!;
+  const metadata = JSON.parse(await docker(['image', 'inspect', '--format', '{{json .}}', image], signal));
+  if (!/^sha256:[a-f0-9]{64}$/.test(metadata.Id) || Object.keys(metadata.Config?.Volumes ?? {}).length) {
+    throw new Error('The image has an invalid identity or declares implicit volumes.');
+  }
+  const id = (await docker(['container', 'run', '--detach', '--rm', '--name', name, '--label', label, '--read-only',
+    '--pull', 'never', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--ipc', 'private', '--ulimit', 'core=0:0', '--no-healthcheck',
+    '--pids-limit', '96', '--memory', service.memoryMiB + 'm', '--cpus', '0.5',
+    ...(logs ? ['--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1'] : ['--log-driver', 'none']),
+    ...network, '--env', 'PORT=' + port, ...environment.flatMap(key => ['--env', key]),
+    ...(mount ? ['--mount', mount] : []),
+    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m', metadata.Id, ...(service.args ?? [])], signal)).trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Docker did not return a container identity.');
+  return id;
+}

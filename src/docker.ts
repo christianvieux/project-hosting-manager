@@ -13,8 +13,8 @@ async function runDocker(args: string[], env: NodeJS.ProcessEnv, signal?: AbortS
   const operation = args[0] === 'container' || args[0] === 'image' ? args.slice(0, 2).join(' ') : args[0];
   // Container wait is interrupted by the supervisor's lifecycle signal.
   if (operation === 'container wait' && signal) return runCommand('docker', args, env, signal);
-  const seconds = operation === 'build' ? 600 : operation === 'container stop' ? 40
-    : ['container create', 'container start', 'container rm', 'image tag'].includes(operation) ? 10 : 5;
+  const seconds = operation === 'build' ? 600 : operation === 'image load' ? 90 : operation === 'container stop' ? 40
+    : ['container create', 'container start', 'container rm', 'container run', 'image tag'].includes(operation) ? 15 : 5;
   const deadline = AbortSignal.timeout(seconds * 1000);
   const cancellation = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {

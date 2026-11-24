@@ -2,6 +2,30 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ReadManagedContracts",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::phm-prototype-artifact-*/contracts/*.json",
+      "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-host" } }
+    },
+    {
+      "Sid": "ReadManagedCatalog",
+      "Effect": "Allow",
+      "Action": "dynamodb:GetItem",
+      "Resource": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/phm-prototype-lease",
+      "Condition": {
+        "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-control" },
+        "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["catalog"] }
+      }
+    },
+    {
+      "Sid": "ReadApprovedApplicationSecrets",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:us-east-1:ACCOUNT_ID:parameter/phm/apps/*/*",
+      "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-host" } }
+    },
+    {
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::phm-prototype-artifact-*/host/*.tar.gz",

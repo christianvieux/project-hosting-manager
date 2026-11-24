@@ -8,6 +8,7 @@ import test from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createReleaseOrigin } from '../infra/host/release-origin.ts';
+import { managedOriginPort } from '../infra/runtime/releases.ts';
 
 test('scheduled readiness and proxy requests follow the active release', async t => {
   const ip = '127.0.0.2';
@@ -37,15 +38,19 @@ test('scheduled readiness and proxy requests follow the active release', async t
   const dynamodb = 'data:text/javascript,' + encodeURIComponent(`
     export const writes = [];
     export const lease = { phase: 'active', startedAt: Date.now(), version: 'initial' };
+    let catalog;
+    export function setCatalog(value) { catalog = value; }
     export function setLease(value) {
       for (const key of Object.keys(lease)) delete lease[key];
       Object.assign(lease, value);
     }
-    export class GetItemCommand {}
+    export class GetItemCommand { constructor(input) { this.input = input; } }
     export class PutItemCommand { constructor(input) { this.input = input; } }
     export class DynamoDBClient {
       async send(command) {
-        if (command instanceof GetItemCommand) return { Item: { lease: { S: JSON.stringify(lease) } } };
+        if (command instanceof GetItemCommand) return command.input.Key.pk.S === 'catalog'
+          ? catalog && { Item: { catalog: { S: JSON.stringify(catalog) } } } || {}
+          : { Item: { lease: { S: JSON.stringify(lease) } } };
         writes.push(command.input);
         setLease(JSON.parse(command.input.Item.lease.S));
       }
@@ -87,9 +92,10 @@ test('scheduled readiness and proxy requests follow the active release', async t
   const previous = {
     PRIVATE_IP: process.env.PRIVATE_IP, PROJECT_HOST: process.env.PROJECT_HOST,
     PROXY_FUNCTION: process.env.PROXY_FUNCTION,
-    PHM_RELEASE_CATALOG: process.env.PHM_RELEASE_CATALOG, ACTIVATE_HASH: process.env.ACTIVATE_HASH,
+    PHM_MANAGED_CATALOG: process.env.PHM_MANAGED_CATALOG, ACTIVATE_HASH: process.env.ACTIVATE_HASH,
   };
-  const release = { project: 'test-managed', archiveSha256: 'a'.repeat(64) };
+  const release = { project: 'test-managed', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
+    idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, cookies: ['managed.sid'] };
   const testToken = 'b'.repeat(64);
   let proxy;
   let sweep;
@@ -99,9 +105,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
     process.env.PROJECT_HOST = host;
     process.env.PROXY_FUNCTION = 'test-proxy';
     process.env.ACTIVATE_HASH = createHash('sha256').update(testToken).digest('hex');
-    process.env.PHM_RELEASE_CATALOG = JSON.stringify({
-      [release.project]: { archiveSha256: release.archiveSha256, cookies: ['managed.sid'] },
-    });
+    process.env.PHM_MANAGED_CATALOG = '1';
     ({ control, proxy, sweep } = await import(handlerUrl));
   } finally {
     hooks.deregister();
@@ -110,7 +114,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
       else process.env[key] = value;
     }
   }
-  const { writes, lease, setLease } = await import(dynamodb);
+  const { writes, lease, setLease, setCatalog } = await import(dynamodb);
   const request = {
     requestContext: { domainName: host, http: { method: 'GET' } },
     rawPath: '/app',
@@ -153,22 +157,26 @@ test('scheduled readiness and proxy requests follow the active release', async t
   assert.equal(writes.length, 1);
 
   setLease({ phase: 'idle', version: 'idle', day: 0, starts: 0 });
+  const { project, ...binding } = release;
+  setCatalog({ [project]: binding });
   const launcher = await control({ ...request, rawPath: '/' });
   assert.match(launcher.body, /<option value="test-managed">Test Managed<\/option>/);
-  assert.doesNotMatch(launcher.body, /<option value="recipe-app">/);
+  assert.doesNotMatch(launcher.body, /<option value="unpublished">/);
   const start = (project: string, token: string) => control({
     requestContext: { domainName: host, http: { method: 'POST' } },
     rawPath: '/__phm/start',
     headers: { 'x-phm-project': project, 'x-phm-activation': token, origin: `https://${host}` },
   });
   assert.equal((await start(release.project, 'invalid')).statusCode, 403);
-  assert.equal((await start('recipe-app', testToken)).statusCode, 404);
+  assert.equal((await start('unpublished', testToken)).statusCode, 404);
   assert.equal(writes.length, 1);
   assert.equal((await start(release.project, testToken)).statusCode, 202);
   assert.deepEqual(lease.release, release);
   assert.equal(lease.starts, 1);
   assert.equal((await start('company-website', testToken)).statusCode, 409);
   assert.equal((await import(ec2)).starts.length, 1);
+  setCatalog(undefined);
+  assert.doesNotMatch((await control({ ...request, rawPath: '/' })).body, /test-managed/);
 
   let hits = 0;
   const backend = createServer((req, res) => {
@@ -187,7 +195,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
   t.after(() => { backend.close(); });
   await once(backend, 'listening');
   const backendPort = (backend.address() as { port: number }).port;
-  const wrongOrigin = createReleaseOrigin(release, host, backendPort, '11111111-1111-4111-8111-111111111111').listen(8080, ip);
+  const wrongOrigin = createReleaseOrigin(release, host, backendPort, '11111111-1111-4111-8111-111111111111').listen(managedOriginPort, ip);
   await once(wrongOrigin, 'listening');
   try {
     const wrong = await proxy({ ...request, rawPath: '/__phm/status' });
@@ -197,7 +205,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
     wrongOrigin.close();
     await once(wrongOrigin, 'close');
   }
-  const origin = createReleaseOrigin(release, host, backendPort, lease.activation).listen(8080, ip);
+  const origin = createReleaseOrigin(release, host, backendPort, lease.activation).listen(managedOriginPort, ip);
   t.after(() => { origin.close(); });
   await once(origin, 'listening');
   await proxy({ readinessVersion: lease.version });

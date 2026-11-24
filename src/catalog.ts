@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { dataDirectory, storageDirectory } from './paths.ts';
 
@@ -23,7 +23,7 @@ export type Contract = {
   environment: { required: string[]; secrets: { name: string; parameter: string; local: boolean }[] };
   lifecycle: { idleTimeoutMinutes: number; maxRuntimeMinutes: number; stopSeconds: number };
   routing: { path: string; cookies: string[] };
-  release?: { archiveSha256: string; bytes: number };
+  release?: { archiveSha256: string; bytes: number; production?: { manifestSha256: string; settings: Record<string, string> } };
 };
 
 function invalid(field: string): never { throw new Error('Invalid contract field: ' + field); }
@@ -56,7 +56,8 @@ export function validateContract(input: unknown): Contract {
   const sources = list(value.sources, 8, input => {
     const source = record(input, ['url', 'commit'], 'source');
     const url = match(source.url, /^https:\/\/[^\s@?#\\]+\/[^\s@?#\\]+$/, 'source.url');
-    if (!URL.canParse(url)) invalid('source.url');
+    const parsed = URL.parse(url);
+    if (!parsed || parsed.username || parsed.password) invalid('source.url');
     return { url, commit: match(source.commit, /^[a-f0-9]{40}$/, 'source.commit') };
   }, 'sources');
   const runtime = record(value.runtime, ['mode', 'driver'], 'runtime');
@@ -105,8 +106,15 @@ export function validateContract(input: unknown): Contract {
   const lifecycle = record(value.lifecycle, ['idleTimeoutMinutes', 'maxRuntimeMinutes', 'stopSeconds'], 'lifecycle');
   const max = size(lifecycle.maxRuntimeMinutes, 1, 60, 'maxRuntimeMinutes');
   const routing = record(value.routing, ['path', 'cookies'], 'routing');
-  const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes'], 'release');
+  const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes', 'production'], 'release');
   if (release && runtime.mode !== 'docker') invalid('production runtime');
+  const production = release?.production === undefined ? undefined : record(release.production, ['manifestSha256', 'settings'], 'release.production');
+  const settings = production && record(production.settings, required, 'production settings');
+  if (settings && (entry || services.length !== 1 || services[0].memoryMiB > 256
+      || !/^sha256:[a-f0-9]{64}$/.test(services[0].image!) || routing.path !== '/app'
+      || secrets.some(secret => required.includes(secret.name + '_FILE')))) {
+    invalid('production Docker profile');
+  }
   return {
     version: 1, id, sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
     environment: { required, secrets },
@@ -115,8 +123,16 @@ export function validateContract(input: unknown): Contract {
     routing: { path: match(routing.path, /^\/(?:app)?$/, 'routing.path'),
       cookies: distinct(list(routing.cookies, 8, v => match(v, /^[A-Za-z0-9_.-]{1,80}$/, 'cookie name'), 'cookies'), 'cookie names') },
     ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'archiveSha256'),
-      bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'archive bytes') } }),
+      bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'archive bytes'),
+      ...(settings && { production: { manifestSha256: match(production?.manifestSha256, shaPattern, 'manifestSha256'),
+        settings: Object.fromEntries(required.map(name =>
+        [name, match(settings[name], /^[^\x00-\x1f\x7f]{1,512}$/u, 'production setting')])) } }) } }),
   };
+}
+
+export function productionRelease(contract: Contract) {
+  if (!contract.release?.production) throw new Error('The contract has no production Docker approval profile.');
+  return { ...contract.release, production: contract.release.production };
 }
 
 export function catalogDirectory(): string {
@@ -142,7 +158,23 @@ export async function readContract(id: string) {
   }
   const contract = parseContract(bytes);
   if (contract.id !== id) invalid('filename and ID');
-  return { contract, fingerprint: hash(bytes) };
+  return { contract, bytes, fingerprint: hash(bytes) };
+}
+
+export async function registerContract(path: string, replace = false) {
+  const bytes = await privateFile(path, 64 * 1024);
+  const contract = parseContract(bytes);
+  const directory = catalogDirectory();
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const work = await mkdtemp(join(directory, '.register-'));
+  try {
+    const staged = join(work, 'contract');
+    const destination = join(directory, contract.id + '.json');
+    await writeFile(staged, bytes, { mode: 0o600 });
+    if (replace) await rename(staged, destination);
+    else await link(staged, destination);
+  } finally { await rm(work, { recursive: true, force: true }); }
+  return contract.id;
 }
 
 export function parseContract(bytes: Buffer): Contract {

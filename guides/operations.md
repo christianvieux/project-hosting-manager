@@ -12,10 +12,15 @@ limits starts to two per UTC day. An authorized lease reader can verify the
 remaining budget before activation. Keep the one-minute sweep and 65-minute
 host watchdog enabled.
 
-The Company Website release can be recovered through the pinned SSM
-document. Its rollback mode restores the original fixture. The release
-archive, fixture, and recovery permissions are retained. Live rollback
-and independent watchdog firing are pending.
+The Company Website recovery listener passed a live check. The pinned SSM
+document also retains a rollback mode that restores the original fixture.
+A live invocation of that rollback mode is pending.
+
+The sweep stopped live disposable leases at their idle and maximum-runtime
+deadlines. A separate watchdog exercise used the installed timer and
+poweroff service with a one-boot deadline under `/run`. EC2 reported
+instance-initiated shutdown, and the sweep returned the lease to idle.
+The persistent watchdog interval stays at 65 minutes.
 
 See the [handoff](../tracking/handoff.md) for the latest observed state and
 the gates for the next deployment.
@@ -41,48 +46,95 @@ existing app build and delivery scripts use helper symlinks in their
 packaging tree to resolve the engine. Repoint those links when carrying
 the packaging tree to another checkout.
 
-The migrated data lives under `workspace/state/portfolio/`. Docker retains
-the existing MongoDB volumes. The `.phm/local` alias keeps the recorded
-bind paths usable for the running containers. New starts bind workspace
-paths. Local manual Docker starts stay up until stopped. The native
-supervisor and legacy foreground Docker workflow use their configured
-lifecycle limits.
-
-Native fixture acceptance uses `native-fixture` at
-`http://127.0.0.1:4315/app`. The four portfolio URLs stay on ports 4311
-through 4314. Their native deployments would need installed locked runtime
-dependencies, local entry points, and equivalent database and storage settings.
+A manual local Docker run stays up until you stop it. Native execution uses
+the contract's lifetime limits. For a first session, try the
+[local example](development.md#try-a-native-app).
 
 ## Prepare a public release for review
 
-Use a separately approved set of version 1 Docker contracts in a JSON array.
-Run the Lambda bundle renderer with a disposable output directory and the
-reviewed snapshot. This only produces a local artifact.
+Use the managed publication workflow below. The historical portfolio
+delivery procedures and their approval gates are in the
+[public release checklist](public-release-checklist.md).
 
-```sh
-export PHM_HOME="${PHM_HOME:-$PWD/workspace}"
-export PHM_BUNDLE_DIR="$(mktemp -d)"
-node infra/prepare.mjs --lambda-only "$PHM_HOME/artifacts/releases/recipe-review.json"
-```
+## Publish a managed application
 
-The file contains a Recipe release candidate. The Company legacy path remains
-available independently. Recipe and Company delivery renderers are now under
-`$PHM_HOME/packaging/delivery/host/` and the Recipe IAM renderer is under
-`$PHM_HOME/packaging/delivery/iam/`. Use the retained rollback archive and the existing
-authorization gates for any future delivery. No host update is part of
-rendering or review.
+Use the standalone engine rollout below before publishing any application.
+Production publication and activation require separate approval.
+[Deploy PHM independently](../infra/README.md#deploy-phm-independently)
 
-On an approved host, configure `PHM_HOME=/var/lib/phm`. Set
-`PHM_ARTIFACT_BUCKET` to the approved existing private bucket and use
-`phm s3-contract <sha256>` to validate a content-addressed object under
-`contracts/`. Use `phm artifact <id>` to cache the reviewed archive from
-`host/apps/<id>/<sha256>.tar.gz`. An offline file mirror can instead use
-`PHM_ARTIFACT_DIR` with the same hierarchy. The cache in `artifacts/cache/` caps archives at
-512 MiB and requires 1 GiB of free disk after download. Before eviction, set
-`PHM_CACHE_PROTECTED` to the active and rollback digests, comma-separated.
-Reserve `none` for an isolated empty environment with no protected files.
-The currently deployed SSM document and its recovery paths stay intact.
+1. Prepare a version 1 contract in the workspace. Use one driver-free Linux
+   x86-64 Docker service, a primary pinned HTTPS source, its local `sha256:…`
+   image ID, a readiness route, up to 256 MiB RAM, and `routing.path`
+   set to `/app`. The app reads `PORT`, listens on container loopback or
+   all container interfaces, and handles `/app` paths. Use an exec-form
+   image entry point and UID/GID 1000. Set explicit image permissions for
+   runtime files, such as `COPY --chmod=0644` for a Node entry file, and
+   verify that UID 1000 can read them. Build with OCI source and revision
+   labels matching the first source pin. Include any additional reviewed
+   source pins in the contract.
+2. Tag and export the exact reviewed image. Use an ignored archive path.
+   Read the archive size and SHA-256 and the manifest digest from the
+   export. Set `release.archiveSha256`, `release.bytes`, and
+   `release.production.manifestSha256` to those values. The two contract
+   digest fields omit the `sha256:` prefix.
 
-The target remains approximately $3 per month under light usage. No new paid
-resources are needed for this migration. Public rollout still requires
-separate approval and the [operator checklist](public-release-checklist.md).
+   ```sh
+   tag="phm-managed/$id:$revision"
+   archive="$PWD/workspace/artifacts/$id.tar.gz"
+   docker image tag "$image_id" "$tag"
+   docker image save --platform linux/amd64 "$tag" | gzip -n > "$archive"
+   sha256sum "$archive"
+   wc -c < "$archive"
+   tar -xOzf "$archive" index.json
+   ```
+3. Set `release.production.settings` to the exact non-secret values named
+   by `environment.required`, or `{}` if there are none. Use secret
+   references under `/phm/apps/<id>/<NAME>` for credentials. Register
+   each as a SecureString and grant the host exact `ssm:GetParameter`
+   access using the application policy renderer. The container receives
+   `<NAME>_FILE` pointing to a read-only file. PHM disables Docker
+   app logs for releases with secrets and retains host stage diagnostics.
+4. Register, validate, inspect, and approve the contract. Smoke-test the
+   Docker image locally before publishing. Local settings come from the
+   operator environment and local secret values from owner-only files.
+   An existing legacy public deployment block takes precedence.
+
+   ```sh
+   npm run phm -- register "$contract_file"
+   npm run phm -- validate "$id"
+   npm run phm -- inspect "$id"
+   npm run phm -- approve "$id"
+   npm run phm -- start "$id"
+   npm run phm -- doctor "$id"
+   npm run phm -- logs "$id"
+   npm run phm -- stop "$id"
+   ```
+5. Use the approved publisher identity with `AWS_REGION=us-east-1`,
+   `PHM_ARTIFACT_BUCKET` set to the existing private bucket, and
+   `PHM_LEASE_TABLE=phm-prototype-lease`.
+
+   ```sh
+   npm run phm -- publish "$id" "$archive"
+   ```
+
+   The launcher lists the new application on its next load. Select it,
+   activate with the existing token, wait for `ready`, and exercise
+   `/app`. Stop through the launcher and confirm `offline` and EC2
+   `stopped`. Use Lambda logs and, with authorized host access,
+   `journalctl -u phm-managed.service -b` for phase diagnostics.
+6. Run `npm run phm -- unpublish "$id"` to remove future selections.
+   Stop any active lease through the launcher. Roll back by registering
+   the prior approved bytes with `--replace` and publishing their
+   approved archive again. Retain both content-addressed objects while
+   they are needed for active leases or rollback.
+
+## Diagnose and recover a production session
+
+A ready session accepts requests at `/app`. HTTP 503 is expected when the
+launcher says `offline`. If it persists while starting, check the lease,
+then inspect the managed service journal on the approved host. A connection
+refused error means the origin did not accept the connection. Check the
+container exit status and its file permissions before changing network rules.
+Use the [AWS diagnostics commands](../infra/README.md#read-only-diagnostics)
+and follow the [engine rollback procedure](../infra/README.md#deploy-phm-independently)
+if the host or launcher update caused the failure.

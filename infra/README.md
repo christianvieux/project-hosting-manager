@@ -9,9 +9,12 @@
   conditional lease writes, launcher polling, artifact permissions, and
   disposable project onboarding. The Terraform mock checks watchdog
   wiring, among other stack invariants.
-- **Live verification pending** for the independent 65-minute watchdog
-  firing and for the extended `/app/check` smoke test. Keep the sweep and
-  watchdog enabled. A sweep-driven stop does not exercise the watchdog.
+- **Standalone production** exercised registration through publication,
+  managed HTTPS GET and POST with scoped cookies, and automatic idle and
+  maximum-runtime stops.
+- **Independent watchdog** powered off the guest using the installed timer
+  and service with a shortened single-boot deadline. The persistent
+  65-minute interval stays in place.
 
 ## Architecture
 
@@ -341,3 +344,111 @@ and account. Retain the separate state bucket. Verify termination and removal of
 table, Lambda ENIs, log groups, and schedule. Remove the dedicated validation
 CNAME only when the certificate is no longer needed. Scope cleanup to this
 stack and retain the deployment record.
+
+## Deploy PHM independently
+
+This in-place rollout uses the existing EC2 instance, private S3 bucket,
+DynamoDB table, API, domain, sweep, and watchdog. The engine ZIP contains
+an empty initial catalog. The existing port 8080 recovery listener and its
+artifacts stay in place. Use an authorized cloud operator only after approval.
+
+1. **Build and retain rollback inputs.** From the checkout root, run
+   `npm ci`, `npm run typecheck`, `npm test`, and
+   `npm run validate:projects`. Run `node infra/prepare.mjs` with trusted
+   Linux x86-64 Node.js 24. The default output is
+   `workspace/artifacts/phm/{host.tar.gz,lambda.zip}`. Obtain the byte-exact
+   existing bootstrap archive from the current Terraform S3 object if
+   it is absent locally. Keep its current Terraform source path, typically
+   `.phm/aws/host.tar.gz`. Retain the existing Lambda ZIP and live boundary
+   policy version. Record the exact instance, bucket, lease table, domain,
+   and private IP from the approved stack.
+2. **Render and review the candidate.** Set the variables shown below.
+   Generate an SSM Command document for the digest-pinned host revision.
+   Its only target should be the existing PHM instance. Render a separate
+   catalog publisher policy for the chosen publisher identity.
+
+   ```sh
+   umask 077
+   export AWS_REGION=us-east-1
+   bundle="$PWD/workspace/artifacts/phm"
+   digest=$(sha256sum "$bundle/host.tar.gz" | cut -d ' ' -f 1)
+   checksum=$(openssl dgst -sha256 -binary "$bundle/host.tar.gz" | openssl base64 -A)
+   table=phm-prototype-lease
+   node infra/host/render-managed-install.mjs "$bucket" "$digest" "$table" "$public_host" "$private_ip" \
+     > "$bundle/install-managed.json"
+   node infra/iam/managed-publisher.mjs "$account" "$bucket" > "$bundle/publisher-policy.json"
+   export TF_VAR_lambda_bundle_path="$bundle/lambda.zip"
+   export TF_VAR_enable_managed_catalog=true
+   export TF_VAR_managed_host_bundle_sha256="$digest"
+   terraform -chdir=infra plan -out="$bundle/phm.tfplan"
+   terraform -chdir=infra show "$bundle/phm.tfplan"
+   ```
+
+   Use the initialized S3 backend and the existing private stack inputs.
+   Preserve the existing `bootstrap_bundle_path` setting if it was
+   overridden. The default uses the original source path.
+   The expected plan updates Lambda code and control settings, enables the
+   narrowly scoped host read policy, and adds proxy-only ingress and egress
+   on TCP 8081. Reject EC2 changes, replacements, deletions, DNS changes,
+   or modifications to the original bootstrap and recovery artifacts.
+3. **Apply the approved PHM rollout.** Add the three named managed
+   statements from `infra/iam/runtime-boundary.json` to the actual live
+   boundary with the account ID substituted. Preserve its existing
+   Company recovery and SSM statements. Use an operator policy that
+   permits the exact engine object's create-only upload and an installer
+   policy scoped to the exact instance and custom Command document.
+
+   ```sh
+   aws s3api put-object --bucket "$bucket" --key "host/engine/$digest.tar.gz" \
+     --body "$bundle/host.tar.gz" --checksum-sha256 "$checksum" \
+     --if-none-match '*' --server-side-encryption AES256
+   document="phm-install-managed-${digest:0:16}"
+   aws ssm create-document --name "$document" --document-type Command \
+     --document-format JSON --content "file://$bundle/install-managed.json"
+   terraform -chdir=infra apply "$bundle/phm.tfplan"
+   ```
+4. **Install the host service.** With the catalog empty, confirm the
+   launcher is reachable and rejects a tokenless start. Verify the
+   instance is stopped and check the lease and remaining UTC budget
+   through an authorized reader. Use one separately approved launcher
+   activation of the existing recovery path to bring the instance online.
+   Wait for the SSM agent and verify the pinned document version and hash.
+
+   ```sh
+   document_hash=$(aws ssm describe-document --name "$document" --document-version 1 \
+     --query Document.Hash --output text)
+   command_id=$(aws ssm send-command --instance-ids "$instance" \
+     --document-name "$document" --document-version 1 \
+     --document-hash "$document_hash" --document-hash-type Sha256 \
+     --query 'Command.CommandId' --output text)
+   aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance"
+   ```
+
+   Confirm the command succeeds, `phm-managed.service` starts, and the
+   watchdog remains enabled. Verify the existing recovery site responds,
+   then stop and independently confirm EC2 is stopped. If SSH or Session
+   Manager is approved in place of Run Command, the same install uses
+   `sudo bash infra/host/install-managed.sh "$bucket" "$digest" "$table" "$public_host" "$private_ip"`
+   with the reviewed script present on the host.
+5. **Exercise generic production startup after approval.** Publish a
+   disposable application with the
+   [managed workflow](../guides/operations.md#publish-a-managed-application).
+   Verify token enforcement, readiness, `/app`, Stop, idle reconciliation,
+   and EC2 shutdown within the available starts. Unpublish the fixture.
+   Schedule separate approved exercises for maximum runtime and independent
+   watchdog poweroff. Record live evidence before marking the rollout verified.
+
+For subsequent plans on the installed stack, use the existing private stack
+inputs and `-var-file="$PWD/workspace/artifacts/phm/deployed.tfvars"`.
+That ignored file records the active Lambda ZIP, managed catalog setting,
+and host digest. Supply the current activation hash through the existing
+private input path.
+
+For engine rollback, stop any active lease and restore the previous Lambda
+ZIP and catalog setting through a reviewed plan. Disable
+`phm-managed.service` through authorized host access. Port 8080 continues
+to use the prior Company recovery path. Restore the previous IAM boundary
+version only after removing managed grants. The host installer keeps prior
+engine versions under `/opt/phm-managed/` and restores the prior service
+configuration if a switch fails. To roll back one application, republish
+its prior approved contract and archive from storage.

@@ -45,6 +45,32 @@ variable "enable_private_smoke" {
   default = false
 }
 
+variable "enable_managed_catalog" {
+  type    = bool
+  default = false
+}
+
+variable "lambda_bundle_path" {
+  type        = string
+  default     = null
+  description = "Path to the PHM Lambda ZIP. Keep the existing bootstrap artifact for an in-place rollout."
+}
+
+variable "bootstrap_bundle_path" {
+  type        = string
+  default     = null
+  description = "Path to the original bootstrap archive. Use the existing artifact on an installed host."
+}
+
+variable "managed_host_bundle_sha256" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.managed_host_bundle_sha256 == null || can(regex("^[a-f0-9]{64}$", var.managed_host_bundle_sha256))
+    error_message = "Supply the reviewed managed host bundle SHA-256."
+  }
+}
+
 variable "runtime_boundary_arn" {
   type = string
   validation {
@@ -81,8 +107,8 @@ locals {
   name       = "phm-prototype"
   host       = "phm-demo.christianvieuxdev.com"
   private_ip = "10.86.1.10"
-  bundle     = "${path.module}/../.phm/aws/host.tar.gz"
-  lambda_zip = "${path.module}/../.phm/aws/lambda.zip"
+  bundle     = var.bootstrap_bundle_path != null ? var.bootstrap_bundle_path : "${path.module}/../.phm/aws/host.tar.gz"
+  lambda_zip = var.lambda_bundle_path != null ? var.lambda_bundle_path : "${path.module}/../.phm/aws/lambda.zip"
 }
 
 resource "aws_vpc" "phm" {
@@ -165,6 +191,24 @@ resource "aws_vpc_security_group_egress_rule" "fixture" {
   to_port                      = 8080
 }
 
+resource "aws_vpc_security_group_ingress_rule" "managed" {
+  count                        = var.enable_managed_catalog ? 1 : 0
+  security_group_id            = aws_security_group.host.id
+  referenced_security_group_id = aws_security_group.proxy.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8081
+  to_port                      = 8081
+}
+
+resource "aws_vpc_security_group_egress_rule" "managed" {
+  count                        = var.enable_managed_catalog ? 1 : 0
+  security_group_id            = aws_security_group.proxy.id
+  referenced_security_group_id = aws_security_group.host.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8081
+  to_port                      = 8081
+}
+
 resource "aws_vpc_security_group_egress_rule" "lease" {
   security_group_id = aws_security_group.proxy.id
   prefix_list_id    = aws_vpc_endpoint.dynamodb.prefix_list_id
@@ -216,6 +260,27 @@ resource "aws_iam_role_policy" "host" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Effect = "Allow", Action = "s3:GetObject", Resource = aws_s3_object.bundle.arn
   }] })
+}
+
+resource "aws_iam_role_policy" "managed_host" {
+  count = var.enable_managed_catalog ? 1 : 0
+  name  = "phm-managed-runtime"
+  role  = aws_iam_role.host.id
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
+    {
+      Effect = "Allow", Action = "s3:GetObject", Resource = concat([
+        "${aws_s3_bucket.artifact.arn}/contracts/*.json",
+        "${aws_s3_bucket.artifact.arn}/host/apps/*/*.tar.gz",
+        ], var.managed_host_bundle_sha256 == null ? [] : [
+        "${aws_s3_bucket.artifact.arn}/host/engine/${var.managed_host_bundle_sha256}.tar.gz"
+      ]),
+      Condition = { StringEquals = { "aws:ResourceAccount" = var.account_id } }
+    },
+    {
+      Effect    = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.lease.arn,
+      Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
+    },
+  ] })
 }
 
 resource "aws_iam_role_policy_attachment" "private_smoke" {

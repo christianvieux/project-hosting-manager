@@ -20,18 +20,23 @@ test('the host bundle extracts with a traversable root when built under umask 07
     });
     const extracted = join(workspace, 'extracted');
     await mkdir(extracted);
-    execFileSync('tar', ['--same-permissions', '-xzf', join(workspace, '.phm/aws/host.tar.gz'), '-C', extracted]);
+    const output = join(workspace, 'workspace/artifacts/phm');
+    execFileSync('tar', ['--same-permissions', '-xzf', join(output, 'host.tar.gz'), '-C', extracted]);
     assert.equal((await stat(extracted)).mode & 0o777, 0o755);
     assert.ok((await stat(join(extracted, 'src/cli.ts'))).isFile());
     await assert.rejects(stat(join(extracted, 'src/application-cli.ts')), { code: 'ENOENT' });
-    const hostPath = join(workspace, '.phm/aws/host.tar.gz');
+    assert.ok((await stat(join(extracted, 'infra/host/managed.ts'))).isFile());
+    assert.ok((await stat(join(extracted, 'infra/host/phm-managed.service'))).isFile());
+    const hostPath = join(output, 'host.tar.gz');
     const original = await readFile(hostPath);
-    const catalog = { 'recipe-app': { archiveSha256: 'a'.repeat(64), cookies: ['phm.recipe.sid'] } };
+    const primary = execFileSync('python3', ['-m', 'zipfile', '-l', join(output, 'lambda.zip')], { encoding: 'utf8' });
+    assert.doesNotMatch(primary, /release-catalog\.json/);
+    const catalog = { 'sample-app': { archiveSha256: 'a'.repeat(64), cookies: ['sample.sid'] } };
     await writeFile(join(workspace, 'catalog.json'), JSON.stringify(catalog));
     execFileSync(process.execPath, ['infra/prepare.mjs', '--lambda-only', 'catalog.json'], { cwd: workspace });
     const content = execFileSync('python3', ['-c',
       'import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read("release-catalog.json").decode())',
-      join(workspace, '.phm/recipe-lambda/lambda.zip')], { encoding: 'utf8' });
+      join(output, 'lambda.zip')], { encoding: 'utf8' });
     assert.deepEqual(JSON.parse(content), catalog);
     assert.ok(original.equals(await readFile(hostPath)));
   } finally {

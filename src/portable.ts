@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { approvedEntry, privateFile, readContract, requireApproval, type Contract } from './catalog.ts';
 import { connectLocalDocker } from './docker.ts';
+import { probeContract as probe, startContractContainer, waitForContract } from './contract-docker.ts';
 import { createLifecyclePolicy } from './lifecycle.ts';
 import { dataDirectory } from './paths.ts';
 
@@ -43,28 +44,11 @@ async function environment(contract: Contract) {
   return { env, sensitive: [...secrets, ...contract.environment.required.map(key => env[key]!)] };
 }
 
-async function probe(contract: Contract) {
-  const { path, status } = contract.services[0].health!;
-  try {
-    const response = await fetch(endpoint(contract) + path, { redirect: 'manual', signal: AbortSignal.timeout(1200) });
-    await response.body?.cancel();
-    return response.status === status ? 'ready' : 'unexpected HTTP ' + response.status;
-  } catch { return 'health endpoint unreachable'; }
-}
-
 async function assertPortFree(port: number) {
   const server = createPortServer();
   server.listen(port, loopback);
   try { await once(server, 'listening'); } catch { throw new Error('Loopback port ' + port + ' unavailable.'); }
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-}
-
-async function waitReady(contract: Contract, alive: () => boolean | Promise<boolean> = () => true) {
-  for (let attempt = 0; attempt < 30 && await alive(); attempt++) {
-    if (await probe(contract) === 'ready') return;
-    await pause(300);
-  }
-  throw new Error('Application failed its startup health check. Use phm logs ' + contract.id + '.');
 }
 
 async function nativeRequest(contract: Contract, method: 'status' | 'stop'): Promise<boolean> {
@@ -131,7 +115,7 @@ export async function nativeWorker(record: Record, entry: string) {
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
   try {
-    await waitReady(contract, () => !exited && !stop);
+    await waitForContract(() => probe(contract), () => !exited && !stop);
     policy.markReady();
     let failed = 0;
     while (!stop && !exited && policy.nextDeadline().remainingMs > 0) {
@@ -181,7 +165,7 @@ async function native(record: Record, operation: Operation) {
       { shell: false, detached: true, stdio: 'ignore' });
     await once(child, 'spawn');
     child.unref();
-    await waitReady(contract);
+    await waitForContract(() => probe(contract));
     return 'ready at ' + endpoint(contract) + contract.routing.path;
   } finally { await rm(lock, { recursive: true, force: true }); }
 }
@@ -235,7 +219,8 @@ async function directDocker(record: Record, operation: Operation) {
   const name = 'phm-contract-' + contract.id;
   const config = operation === 'start' ? await environment(contract) : { env: {}, sensitive: [] };
   const docker = await connectLocalDocker(config.env);
-  const find = () => docker(['ps', '-a', '--filter', 'label=' + label, '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).then(value => value.trim());
+  const find = () => docker(['ps', '-a', '--no-trunc', '--filter', 'label=' + label,
+    '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).then(value => value.trim());
   const running = await find();
   if (operation === 'stop' || operation === 'cleanup') {
     if (running) await docker(['container', 'stop', '--time', String(contract.lifecycle.stopSeconds), running]);
@@ -249,21 +234,13 @@ async function directDocker(record: Record, operation: Operation) {
   if (operation !== 'start') throw new Error('Build the pinned image using its reviewed application packaging.');
   if (running) return probe(contract);
   await assertPortFree(service.port!);
-  const metadata = JSON.parse(await docker(['image', 'inspect', '--format', '{{json .}}', service.image!]));
-  if (Object.keys(metadata.Config?.Volumes ?? {}).length) throw new Error('The image declares implicit volumes.');
   const env = [...contract.environment.required, ...contract.environment.secrets.filter(item => item.local).map(item => item.name)];
-  await docker(['run', '--detach', '--rm', '--name', name, '--label', label, '--read-only',
-    '--pull', 'never', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--pids-limit', '96', '--memory', service.memoryMiB + 'm', '--cpus', '0.5',
-    '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1',
-    '-p', '127.0.0.1:' + service.port + ':' + (service.containerPort ?? service.port),
-    '--env', 'PORT=' + (service.containerPort ?? service.port), ...env.flatMap(key => ['--env', key]),
-    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m', metadata.Id, ...(service.args ?? [])]);
+  const id = await startContractContainer(docker, contract, { name, label, environment: env,
+    network: ['-p', '127.0.0.1:' + service.port + ':' + (service.containerPort ?? service.port)] });
   try {
-    await waitReady(contract);
+    await waitForContract(() => probe(contract), async () => await find() === id);
   } catch (error) {
-    const created = await find();
-    if (created) await docker(['container', 'stop', '--time', String(contract.lifecycle.stopSeconds), created]);
+    if (await find() === id) await docker(['container', 'stop', '--time', String(contract.lifecycle.stopSeconds), id]);
     throw error;
   }
   return 'ready at ' + endpoint(contract) + contract.routing.path;

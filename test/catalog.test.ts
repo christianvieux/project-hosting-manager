@@ -28,3 +28,17 @@ test('rejects an unpinned image, a native cloud release, embedded secret values,
     { ...base, lifecycle: { ...base.lifecycle, maxRuntimeMinutes: 61 } },
   ]) assert.throws(() => validateContract(input), /Invalid contract/);
 });
+
+test('requires a portable production Docker profile with exact non-secret settings', () => {
+  const production = { manifestSha256: 'd'.repeat(64), settings: { APP_MODE: 'demo' } };
+  const contract = { ...base, environment: { ...base.environment, required: ['APP_MODE'] },
+    release: { ...base.release, production } };
+  assert.deepEqual(validateContract(contract).release?.production, production);
+  for (const input of [
+    { ...contract, release: { ...contract.release, production: { ...production, settings: {} } } },
+    { ...contract, release: { ...contract.release, production: { ...production, settings: { ...production.settings, UNKNOWN: 'x' } } } },
+    { ...contract, services: [{ ...base.services[0], memoryMiB: 257 }] },
+    { ...contract, services: [...base.services, { ...base.services[0], id: 'other', port: 4318 }] },
+    { ...contract, routing: { ...contract.routing, path: '/' } },
+  ]) assert.throws(() => validateContract(input), /Invalid contract/);
+});

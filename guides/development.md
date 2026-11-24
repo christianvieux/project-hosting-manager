@@ -16,13 +16,68 @@ git diff --check
 The PHM test command runs the engine suite under `test/`. Run app checks
 from their reviewed packages in the workspace.
 
+On a trusted Linux Docker daemon with `node:24-bookworm-slim` and
+`ubuntu:24.04` available locally, run
+`PHM_DOCKER_SMOKE=1 node --test test/managed-workflow.test.ts`. The disposable
+fixture exercises local native execution, local Docker, and the packaged
+production origin with mock S3, DynamoDB, and Parameter Store.
+
 Review whitespace in new files and follow the approval boundaries in
 [AGENTS.md](../AGENTS.md). See the [AWS runbook](../infra/README.md#local-verification)
 for Terraform validation with a mock provider.
 
+## Try a native app
+
+Run these commands from the checkout root on a system with Unix sockets.
+The example uses Node's built-in HTTP server and needs no AWS account.
+
+```sh
+mkdir -p workspace/packaging/hello
+cat > workspace/packaging/hello/server.mjs <<'APP'
+import { createServer } from 'node:http';
+
+createServer((request, response) => {
+  if (request.url === '/ready') return response.end('ready');
+  if (request.url === '/app') return response.end('Hello from PHM');
+  response.writeHead(404).end();
+}).listen(Number(process.env.PORT), process.env.HOST);
+APP
+
+node --input-type=module <<'CONTRACT'
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const entry = 'packaging/hello/server.mjs';
+const sha256 = createHash('sha256').update(readFileSync('workspace/' + entry)).digest('hex');
+const contract = {
+  version: 1, id: 'hello', sources: [],
+  services: [{ id: 'web', port: 4329, memoryMiB: 64, health: { path: '/ready', status: 200 } }],
+  runtime: { mode: 'native', driver: { entry, sha256, args: [] } },
+  environment: { required: [], secrets: [] },
+  lifecycle: { idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, stopSeconds: 2 },
+  routing: { path: '/app', cookies: [] },
+};
+writeFileSync('workspace/packaging/hello/contract.json', JSON.stringify(contract, null, 2) + '\n');
+CONTRACT
+
+npm run phm -- register workspace/packaging/hello/contract.json
+npm run phm -- validate hello
+npm run phm -- inspect hello
+npm run phm -- approve hello
+npm run phm -- start hello
+curl http://127.0.0.1:4329/app
+npm run phm -- status hello
+npm run phm -- stop hello
+```
+
+Expect `Hello from PHM`, a `ready` status, and then `stopped`. PHM sets
+`PORT` and `HOST` from the contract. The SHA-256 digest identifies the exact
+entry file, so regenerate the contract and review it again after editing the
+app. If port 4329 is busy, change the port in the example before registration.
+
 ## Register an application
 
-1. Create `workspace/catalog/<id>.json` using version 1 of the contract.
+1. Prepare a JSON file using version 1 of the contract.
    Declare the app and its services, pinned source revisions or approved
    images, loopback ports and health checks, environment names and secret
    references, resource limits, lifecycle settings, and routing. The
@@ -32,7 +87,8 @@ for Terraform validation with a mock provider.
    SHA-256 image ID in the contract. For a trusted native service, put the
    Node entry and its reviewed dependencies in the workspace and record
    the entry's SHA-256 in the contract.
-3. Run `npm run phm -- validate` and `npm run phm -- inspect <id>`.
+3. Run `npm run phm -- register <file>`, `npm run phm -- validate <id>` and
+   `npm run phm -- inspect <id>`. Use `register <file> --replace` for an update.
    Review the contract and dependencies, then run
    `npm run phm -- approve <id>`. Approval is tied to the exact contract
    bytes and, for a local entry, verifies the recorded file digest.
@@ -41,20 +97,12 @@ for Terraform validation with a mock provider.
 
 Keep local secret values in `workspace/secrets/<id>/<NAME>` with mode
 `0600`. A version 1 secret must declare `local: true` to use that file.
-Production contracts name SSM parameters within the app's namespace.
+Production contracts reference SSM parameters within the app's namespace.
+See [managed publication](operations.md#publish-a-managed-application)
+for the production profile and packaging commands.
 Build contexts and contracts contain only references to secrets. Direct
 Docker launches pass declared local secret values through the container
 environment, which Docker administrators can inspect.
-
-The installed Recipe package can build or verify the reviewed image using
-the commands below. The acceptance runner uses a disposable MongoDB volume
-and a private Docker network. Pass `--archive` to the build to retain a
-checksum-addressed artifact under `workspace/artifacts/recipe/`.
-
-```sh
-recipe_image=$(node workspace/packaging/recipe-app/build.mjs)
-node workspace/packaging/recipe-app/verify.mjs "$recipe_image"
-```
 
 ## Legacy isolated onboarding
 
@@ -209,3 +257,11 @@ bundle. Before deploying a real app, review its dependency and public access
 status, enforce per-app network and identity boundaries including EC2
 metadata access, approve the exact-ARN policies, and validate routing, leases,
 and shutdown in an approved AWS exercise.
+
+## Contribute to PHM
+
+Keep validation, execution, and infrastructure changes in their respective
+modules. Use strict TypeScript and Node's built-in APIs when they meet the
+need. Pass commands as argument arrays with shell execution disabled. Add
+focused Node tests for changes in configuration behavior. Review your diff
+against [AGENTS.md](../AGENTS.md) before publishing.

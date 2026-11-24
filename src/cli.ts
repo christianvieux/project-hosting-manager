@@ -1,4 +1,4 @@
-import { approve, localContracts, readContract, requireApproval } from './catalog.ts';
+import { approve, localContracts, readContract, registerContract, requireApproval } from './catalog.ts';
 import { cacheArtifact, readS3Contract } from './artifacts.ts';
 import { portable } from './portable.ts';
 import { loadProjects, type ProjectConfig } from './config.ts';
@@ -33,6 +33,19 @@ export async function runSupervised(project: ProjectConfig, runtime: ReturnType<
 }
 
 async function main([command, id, ...extra]: string[]): Promise<void> {
+  if (command === 'register' && id && (!extra.length || (extra.length === 1 && extra[0] === '--replace'))) {
+    console.log('Registered ' + await registerContract(id, extra.length === 1));
+    return;
+  }
+  if (id && ((command === 'publish' && extra.length === 1) || (command === 'unpublish' && !extra.length))) {
+    const { publishRelease, unpublishRelease } = await import('./publication.ts');
+    if (command === 'publish') console.log('Published ' + id + ' ' + await publishRelease(id, extra[0]));
+    else {
+      await unpublishRelease(id);
+      console.log('Removed ' + id + ' from the production catalog.');
+    }
+    return;
+  }
   if ((command === 'list' || command === 'validate') && id === undefined) {
     const contracts = await localContracts();
     if (!contracts.length) console.log('No contracts registered. See workspace/README.md.');
@@ -49,14 +62,17 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
       if (error.message === 'Application contract not found: ' + id) return undefined;
       throw error;
     });
+    if (command === 'validate' && record) {
+      console.log('Valid contract ' + id + ' ' + record.fingerprint);
+      return;
+    }
     if (command === 'approve' && record) {
       await approve(record);
       console.log('Approved exact local contract and entry for ' + id);
       return;
     }
     if (command === 'inspect' && record) {
-      const { id, sources, services, runtime, environment, lifecycle, routing, release } = record.contract;
-      console.log(JSON.stringify({ id, sources, services, runtime: runtime.mode, environment, lifecycle, routing, release }, null, 2));
+      console.log(JSON.stringify({ sha256: record.fingerprint, ...record.contract }, null, 2));
       return;
     }
     if (command === 'artifact' && record) {
@@ -72,7 +88,7 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     }
   }
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: phm list|validate | phm build|start|status|stop|logs|doctor|inspect|cleanup|approve|artifact <id> | phm s3-contract <sha256>');
+    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> | phm unpublish <id> | phm s3-contract <sha256>');
   }
   const projects = await loadProjects().catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' && !process.env.PHM_PROJECTS_DIR) return [];

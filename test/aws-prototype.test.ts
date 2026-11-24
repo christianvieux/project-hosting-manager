@@ -101,6 +101,17 @@ test('concurrent cloud activations acquire a single instance lease', async () =>
   assert.deepEqual(counts(), { starts: 1, stops: 0 });
 });
 
+test('a managed lease uses its approved idle and runtime ceilings', () => {
+  const lease: Lease = {
+    phase: 'active', version: 'managed', day: 0, starts: 1, startedAt: 0, lastActivity: minute,
+    release: { project: 'disposable', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
+      cookies: [], idleTimeoutMinutes: 2, maxRuntimeMinutes: 5 },
+  };
+  assert.ok(isLive(lease, 3 * minute - 1));
+  assert.equal(isLive(lease, 3 * minute), false);
+  assert.equal(isLive({ ...lease, lastActivity: 4 * minute }, 5 * minute), false);
+});
+
 test('boot expiry keeps an ambiguous activation fenced and stops a late-running host', async () => {
   const { store, compute, state, counts } = fixture();
   let now = 0;
