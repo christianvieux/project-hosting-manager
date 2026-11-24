@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!-- project --></title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif }
+  main { max-width: 28rem; margin: 12vh auto 0; padding: 1.25rem }
+  h1 { line-height: 1.15; margin: 0 0 1rem }
+  button { font: inherit; padding: .55rem 1rem; cursor: pointer }
+</style>
+<main>
+  <h1><!-- project --></h1>
+  <p id="status" role="status">Checking the demo…</p>
+  <button id="launch" type="button" hidden>Start demo</button>
+  <noscript>Enable JavaScript to start and open this demo.</noscript>
+</main>
+<script>
+const status = document.querySelector('#status');
+const launch = document.querySelector('#launch');
+let pending = false, busy = false, poll = false, timer, holdUntil = 0;
+const messages = {
+  sleeping: 'The demo is sleeping. Start it when you’re ready.',
+  starting: 'Start accepted. Waiting for the app to pass its health check…',
+  stopping: 'The host is shutting down. Check again in a moment.',
+  busy: 'The shared host is serving another session or still shutting down.',
+  unavailable: 'The demo is temporarily unavailable. You can try again when the host is free.',
+  not_published: 'This demo is not currently published.',
+};
+function render(data) {
+  poll = ['starting', 'stopping', 'busy'].includes(data.state);
+  if (data.state === 'online') {
+    location.replace('/app');
+    return;
+  }
+  status.textContent = data.reason === 'daily_limit' ? 'Today’s startup limit has been reached. Try again after midnight UTC.'
+    : data.reason === 'startup_failed' ? 'The demo failed its startup check. You can try another start.'
+      : messages[data.state] ?? messages.unavailable;
+  launch.hidden = data.reason === 'daily_limit' || !['sleeping', 'unavailable'].includes(data.state);
+  launch.disabled = busy;
+}
+function schedule(delay = 8000) {
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(check, delay);
+}
+async function check() {
+  if (pending || busy || document.hidden) return;
+  if (Date.now() < holdUntil) return schedule(holdUntil - Date.now());
+  pending = true;
+  try {
+    const response = await fetch('/__phm/project', { cache: 'no-store', signal: AbortSignal.timeout(4500) });
+    render(await response.json());
+  } catch { render({ state: 'unavailable' }); }
+  finally { pending = false; if (poll) schedule(); }
+}
+launch.addEventListener('click', async () => {
+  if (busy || pending || launch.hidden) return;
+  busy = true;
+  launch.disabled = true;
+  clearTimeout(timer);
+  let verify = false;
+  try {
+    const response = await fetch('/__phm/launch', {
+      method: 'POST', headers: { 'x-phm-launch': '1' }, signal: AbortSignal.timeout(16000)
+    });
+    const data = await response.json();
+    if (response.status === 429 && data.reason !== 'daily_limit') {
+      status.textContent = 'Another start request was just sent. Checking the host again shortly…';
+      holdUntil = Date.now() + 11000;
+      verify = true;
+    } else {
+      render(data);
+    }
+  } catch {
+    status.textContent = 'The start response was interrupted. Checking the host before another attempt…';
+    launch.hidden = true;
+    verify = true;
+  } finally {
+    busy = false;
+    launch.disabled = false;
+    if (poll || verify) schedule(3000);
+  }
+});
+document.addEventListener('visibilitychange', () => document.hidden ? clearTimeout(timer) : check());
+check();
+</script>
+</html>

@@ -20,6 +20,7 @@ export type Lease = {
   startedAt?: number;
   lastActivity?: number;
   releaseAfter?: number;
+  failure?: { project: string; contractSha256: string };
   release?: Release;
   activation?: string;
 };
@@ -53,9 +54,13 @@ export function createController(
     if (previous?.phase === 'stopping' && state !== 'running') return;
     if ((!previous || previous.phase === 'idle') && state === 'stopped') return;
     // Renew the fence before submitting a stop, even on a retry for a late-running instance.
+    const release = previous?.release;
+    const failure = reason === 'startup_timeout' && release?.contractSha256
+      ? { project: release.project, contractSha256: release.contractSha256 } : previous?.failure;
     const locked = await store.replace(previous, {
       phase: 'stopping', version: randomUUID(), day: previous?.day ?? 0,
       starts: previous?.starts ?? 0, releaseAfter: now() + stopGrace,
+      ...(release && { release }), ...(failure && { failure }),
     });
     if (!locked) return;
     observe({ event: 'lease_stopping', reason });
@@ -77,6 +82,7 @@ export function createController(
       const accepted = await store.replace(previous, {
         phase: 'active', version, day, starts: starts + 1, startedAt: at,
         ...(release && { release: { ...release }, activation: version }),
+        ...(previous?.failure && previous.failure.project !== release?.project && { failure: previous.failure }),
       });
       if (!accepted) return 'busy';
       observe({ event: 'activation_reserved', starts: starts + 1, day });
@@ -104,6 +110,7 @@ export function createController(
           if (now() >= (previous.releaseAfter ?? 0)) {
             const released = await store.replace(previous, {
               phase: 'idle', version: randomUUID(), day: previous.day, starts: previous.starts,
+              ...(previous.failure && { failure: previous.failure }),
             });
             if (released) observe({ event: 'lease_idle', starts: previous.starts, day: previous.day });
           }

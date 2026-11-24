@@ -23,14 +23,14 @@ const work = await mkdtemp(join(output, 'prepare-'));
 try {
   const lambda = join(work, 'lambda');
   await mkdir(lambda);
-  for (const name of ['lease', 'routing', 'releases', 'lifecycle']) {
+  for (const name of ['lease', 'routing', 'releases', 'lifecycle', 'public']) {
     const path = name === 'lifecycle' ? 'src/lifecycle.ts' : `infra/runtime/${name}.ts`;
     const source = await readFile(join(root, path), 'utf8');
     await writeFile(join(lambda, `${name}.mjs`),
       stripTypeScriptTypes(source.replace('../../src/lifecycle.ts', './lifecycle.mjs')));
   }
-  for (const file of ['handler.mjs', 'launcher.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
-  const entries = ['handler.mjs', 'launcher.html', 'lease.mjs', 'routing.mjs', 'releases.mjs', 'lifecycle.mjs'];
+  for (const file of ['handler.mjs', 'launcher.html', 'visitor.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
+  const entries = ['handler.mjs', 'launcher.html', 'visitor.html', 'lease.mjs', 'routing.mjs', 'releases.mjs', 'lifecycle.mjs', 'public.mjs'];
   if (lambdaOnly && args[1]) {
     const text = await readFile(args[1], 'utf8');
     const input = JSON.parse(text);

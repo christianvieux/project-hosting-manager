@@ -12,7 +12,7 @@ export function activationIdentity(identity: string, activation: string | undefi
   if (!activation || !activationPattern.test(activation)) throw new Error('Invalid managed activation identity.');
   return `${identity}:${activation}`;
 }
-type ManagedTarget = { release: Release; origin: { identity: string; cookies: readonly string[] } };
+export type ManagedTarget = { public?: true; release: Release; origin: { identity: string; cookies: readonly string[] } };
 type Target = ManagedTarget | { release?: undefined; origin?: undefined };
 
 function object(input: unknown): input is Record<string, unknown> {
@@ -53,15 +53,18 @@ export function loadReleaseCatalog(config: string | undefined, published = false
   const releases = new Map<string, ManagedTarget>();
   const assignedCookies = new Set<string>();
   for (const [project, value] of Object.entries(catalog)) {
-    const entry = object(value) && (published ? managedRelease({ ...value, project }) :
+    if (!object(value) || Object.hasOwn(value, 'project')) throw new Error('Invalid managed release configuration.');
+    const { public: access, ...binding } = value;
+    if (access !== undefined && (!published || access !== true)) throw new Error('Invalid public access flag.');
+    const entry = published ? managedRelease({ ...binding, project }) :
       Object.keys(value).length === 2 && typeof value.archiveSha256 === 'string' && validCookies(value.cookies)
-        && target({ project, archiveSha256: value.archiveSha256 }, value.cookies));
-    if (!entry || (published && Object.hasOwn(value as object, 'project'))
+        && target({ project, archiveSha256: value.archiveSha256 }, value.cookies);
+    if (!entry || (access && entry.origin.cookies.some(cookie => !/^__Host-[A-Za-z0-9_.-]+$/.test(cookie)))
         || entry.origin.cookies.some(cookie => assignedCookies.has(cookie))) {
       throw new Error('Invalid managed release configuration.');
     }
     for (const cookie of entry.origin.cookies) assignedCookies.add(cookie);
-    releases.set(project, entry);
+    releases.set(project, access ? { ...entry, public: true } : entry);
   }
   return releases;
 }

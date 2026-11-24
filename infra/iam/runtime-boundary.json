@@ -9,6 +9,16 @@
       "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-host" } }
     },
     {
+      "Sid": "ReadPublicProjectCatalog",
+      "Effect": "Allow",
+      "Action": "dynamodb:GetItem",
+      "Resource": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/phm-prototype-lease",
+      "Condition": {
+        "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/phm/phm-prototype-proxy" },
+        "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["catalog"] }
+      }
+    },
+    {
       "Sid": "ReadManagedCatalog",
       "Effect": "Allow",
       "Action": "dynamodb:GetItem",

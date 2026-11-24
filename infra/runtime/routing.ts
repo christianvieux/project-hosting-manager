@@ -21,7 +21,7 @@ export type GatewayEvent = {
 
 export const bodyLimit = 1024 * 1024;
 export const releaseHeader = 'x-phm-release';
-export type OriginScope = { identity: string; cookies: readonly string[] };
+export type OriginScope = { identity: string; cookies: readonly string[]; originHost?: string };
 const excluded = new Set([
   'connection', 'transfer-encoding', 'keep-alive', 'upgrade', 'te', 'trailer', 'expect',
   'host', 'content-length', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection',
@@ -69,7 +69,7 @@ function scopedCookies(cookies: string[] | undefined, names: readonly string[]):
       return separator === -1 ? [attribute.toLowerCase(), null]
         : [attribute.slice(0, separator).trim().toLowerCase(), attribute.slice(separator + 1)];
     }));
-    return fields.size === attributes.length && !fields.has('domain') && fields.get('path') === '/app'
+    return fields.size === attributes.length && !fields.has('domain') && fields.get('path') === (cookieName(pair).startsWith('__Host-') ? '/' : '/app')
       && fields.get('secure') === null && fields.get('httponly') === null
       && /^(lax|strict)$/i.test(fields.get('samesite') ?? '');
   });
@@ -84,7 +84,7 @@ export async function forward(
   const body = Buffer.from(event.body ?? '', event.isBase64Encoded ? 'base64' : 'utf8');
   if (body.length > bodyLimit) return json(413, { error: 'request too large' });
   const headers = filterHeaders(event.headers ?? {});
-  headers.host = event.requestContext.domainName;
+  headers.host = scope?.originHost ?? event.requestContext.domainName;
   headers['x-forwarded-proto'] = 'https';
   if (event.cookies?.length) headers.cookie = event.cookies.join('; ');
   if (scope) {
@@ -126,6 +126,11 @@ export async function forward(
           const responseHeaders = filterHeaders(values);
           if (scope) {
             delete responseHeaders['service-worker-allowed'];
+            if (scope.originHost) {
+              for (const key of Object.keys(responseHeaders)) {
+                if (key.startsWith('access-control-') || key === 'refresh') delete responseHeaders[key];
+              }
+            }
             const key = 'content-security-policy';
             const policy = responseHeaders[key];
             responseHeaders[key] = policy ? `${policy}, worker-src 'none'` : "worker-src 'none'";

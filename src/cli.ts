@@ -37,9 +37,9 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     console.log('Registered ' + await registerContract(id, extra.length === 1));
     return;
   }
-  if (id && ((command === 'publish' && extra.length === 1) || (command === 'unpublish' && !extra.length))) {
+  if (id && ((command === 'publish' && (extra.length === 1 || (extra.length === 2 && extra[1] === '--public'))) || (command === 'unpublish' && !extra.length))) {
     const { publishRelease, unpublishRelease } = await import('./publication.ts');
-    if (command === 'publish') console.log('Published ' + id + ' ' + await publishRelease(id, extra[0]));
+    if (command === 'publish') console.log('Published ' + id + ' ' + await publishRelease(id, extra[0], extra[1] === '--public'));
     else {
       await unpublishRelease(id);
       console.log('Removed ' + id + ' from the production catalog.');
@@ -88,7 +88,7 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     }
   }
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> | phm unpublish <id> | phm s3-contract <sha256>');
+    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> [--public] | phm unpublish <id> | phm s3-contract <sha256>');
   }
   const projects = await loadProjects().catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' && !process.env.PHM_PROJECTS_DIR) return [];
