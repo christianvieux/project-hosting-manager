@@ -40,7 +40,7 @@ function size(value: unknown, min: number, max: number, field: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) invalid(field);
   return value;
 }
-function list<T>(value: unknown, max: number, parse: (value: unknown) => T, field: string): T[] {
+function list<T>(value: unknown, max: number, parse: (value: unknown, index: number) => T, field: string): T[] {
   if (!Array.isArray(value) || value.length > max) invalid(field);
   return value.map(parse);
 }
@@ -53,80 +53,88 @@ export function validateContract(input: unknown): Contract {
   const value = record(input, ['version', 'id', 'sources', 'services', 'runtime', 'environment', 'lifecycle', 'routing', 'release'], 'contract');
   if (value.version !== 1) invalid('version');
   const id = match(value.id, idPattern, 'id');
-  const sources = list(value.sources, 8, input => {
-    const source = record(input, ['url', 'commit'], 'source');
-    const url = match(source.url, /^https:\/\/[^\s@?#\\]+\/[^\s@?#\\]+$/, 'source.url');
+  const sources = list(value.sources, 8, (input, index) => {
+    const field = 'sources.' + index;
+    const source = record(input, ['url', 'commit'], field);
+    const url = match(source.url, /^https:\/\/[^\s@?#\\]+\/[^\s@?#\\]+$/, field + '.url');
     const parsed = URL.parse(url);
-    if (!parsed || parsed.username || parsed.password) invalid('source.url');
-    return { url, commit: match(source.commit, /^[a-f0-9]{40}$/, 'source.commit') };
+    if (!parsed || parsed.username || parsed.password) invalid(field + '.url');
+    return { url, commit: match(source.commit, /^[a-f0-9]{40}$/, field + '.commit') };
   }, 'sources');
   const runtime = record(value.runtime, ['mode', 'driver'], 'runtime');
   if (runtime.mode !== 'native' && runtime.mode !== 'docker') invalid('runtime.mode');
   const driver = runtime.driver === undefined ? undefined : record(runtime.driver, ['entry', 'sha256', 'args'], 'runtime.driver');
   if (runtime.mode === 'native' && !driver) invalid('runtime.driver');
   const entry = driver && {
-    entry: match(driver.entry, relativePath, 'entry'),
-    sha256: match(driver.sha256, shaPattern, 'entry digest'),
-    args: list(driver.args, 16, arg => match(arg, /^[^\x00-\x1f\x7f]{0,512}$/u, 'entry argument'), 'entry arguments'),
+    entry: match(driver.entry, relativePath, 'runtime.driver.entry'),
+    sha256: match(driver.sha256, shaPattern, 'runtime.driver.sha256'),
+    args: list(driver.args, 16, arg => match(arg, /^[^\x00-\x1f\x7f]{0,512}$/u, 'runtime.driver.args'), 'runtime.driver.args'),
   };
-  const services = list(value.services, 8, input => {
-    const service = record(input, ['id', 'image', 'port', 'containerPort', 'args', 'memoryMiB', 'health'], 'service');
-    const health = service.health === undefined ? undefined : record(service.health, ['path', 'status'], 'service.health');
+  const services = list(value.services, 8, (input, index) => {
+    const field = 'services.' + index;
+    const service = record(input, ['id', 'image', 'port', 'containerPort', 'args', 'memoryMiB', 'health'], field);
+    const health = service.health === undefined ? undefined : record(service.health, ['path', 'status'], field + '.health');
     return {
-      id: match(service.id, idPattern, 'service.id'),
-      memoryMiB: size(service.memoryMiB, 16, 896, 'memoryMiB'),
-      ...(service.args !== undefined && { args: list(service.args, 24, arg => match(arg, /^[^\x00-\x1f\x7f]{1,512}$/u, 'container argument'), 'container arguments') }),
-      ...(service.image !== undefined && { image: match(service.image, /^(?:[a-z0-9./_-]+@)?sha256:[a-f0-9]{64}$/, 'image') }),
-      ...(service.containerPort !== undefined && { containerPort: size(service.containerPort, 1024, 65535, 'containerPort') }),
-      ...(service.port !== undefined && { port: size(service.port, 1024, 65535, 'port') }),
-      ...(health && { health: { path: match(health.path, /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/, 'health.path'), status: size(health.status, 200, 599, 'health.status') } }),
+      id: match(service.id, idPattern, field + '.id'),
+      memoryMiB: size(service.memoryMiB, 16, 896, field + '.memoryMiB'),
+      ...(service.args !== undefined && { args: list(service.args, 24, arg => match(arg, /^[^\x00-\x1f\x7f]{1,512}$/u, field + '.args'), field + '.args') }),
+      ...(service.image !== undefined && { image: match(service.image, /^(?:[a-z0-9./_-]+@)?sha256:[a-f0-9]{64}$/, field + '.image') }),
+      ...(service.containerPort !== undefined && { containerPort: size(service.containerPort, 1024, 65535, field + '.containerPort') }),
+      ...(service.port !== undefined && { port: size(service.port, 1024, 65535, field + '.port') }),
+      ...(health && { health: { path: match(health.path, /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/, field + '.health.path'), status: size(health.status, 200, 599, field + '.health.status') } }),
     };
   }, 'services');
-  if (!services.length || !services[0].port || !services[0].health || (!sources.length && !entry)) invalid('services or sources');
-  distinct(services.map(s => s.id), 'service IDs');
-  if ((runtime.mode === 'native' && services.length !== 1) || (runtime.mode === 'docker' && services.some(s => !s.image))) invalid('runtime services');
-  distinct(services.flatMap(s => s.port === undefined ? [] : [s.port]), 'service ports');
+  if (!services.length) invalid('services');
+  if (!services[0].port) invalid('services.0.port');
+  if (!services[0].health) invalid('services.0.health');
+  if (!sources.length && !entry) invalid('sources');
+  distinct(services.map(s => s.id), 'services');
+  if (runtime.mode === 'native' && services.length !== 1) invalid('services');
+  const missingImage = runtime.mode === 'docker' ? services.findIndex(service => !service.image) : -1;
+  if (missingImage >= 0) invalid('services.' + missingImage + '.image');
+  distinct(services.flatMap(s => s.port === undefined ? [] : [s.port]), 'services');
 
   const env = record(value.environment, ['required', 'secrets'], 'environment');
-  const variable = (name: unknown) => {
-    const key = match(name, envPattern, 'environment name');
-    if (/^(?:AWS_|PHM_|NODE_|LD_|DYLD_|DOCKER_|NPM_)/.test(key) || ['PATH', 'HOME', 'PORT', 'HOST', 'ENV', 'IFS', 'SHELL', 'BASH_ENV'].includes(key)) invalid('reserved environment name');
+  const variable = (name: unknown, field: string) => {
+    const key = match(name, envPattern, field);
+    if (/^(?:AWS_|PHM_|NODE_|LD_|DYLD_|DOCKER_|NPM_)/.test(key) || ['PATH', 'HOME', 'PORT', 'HOST', 'ENV', 'IFS', 'SHELL', 'BASH_ENV'].includes(key)) invalid(field);
     return key;
   };
-  const required = list(env.required, 16, variable, 'required environment');
-  const secrets = list(env.secrets, 16, input => {
-    const secret = record(input, ['name', 'parameter', 'local'], 'secret');
-    const name = variable(secret.name);
+  const required = list(env.required, 16, (name, index) => variable(name, 'environment.required.' + index), 'environment.required');
+  const secrets = list(env.secrets, 16, (input, index) => {
+    const field = 'environment.secrets.' + index;
+    const secret = record(input, ['name', 'parameter', 'local'], field);
+    const name = variable(secret.name, field + '.name');
     const parameter = '/phm/apps/' + id + '/' + name;
-    if (secret.parameter !== parameter) invalid('secret namespace');
-    if (secret.local !== undefined && typeof secret.local !== 'boolean') invalid('local secret flag');
+    if (secret.parameter !== parameter) invalid(field + '.parameter');
+    if (secret.local !== undefined && typeof secret.local !== 'boolean') invalid(field + '.local');
     return { name, parameter, local: secret.local === true };
-  }, 'secrets');
-  distinct([...required, ...secrets.map(s => s.name)], 'environment names');
+  }, 'environment.secrets');
+  distinct([...required, ...secrets.map(s => s.name)], 'environment');
   const lifecycle = record(value.lifecycle, ['idleTimeoutMinutes', 'maxRuntimeMinutes', 'stopSeconds'], 'lifecycle');
-  const max = size(lifecycle.maxRuntimeMinutes, 1, 60, 'maxRuntimeMinutes');
+  const max = size(lifecycle.maxRuntimeMinutes, 1, 60, 'lifecycle.maxRuntimeMinutes');
   const routing = record(value.routing, ['path', 'cookies'], 'routing');
   const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes', 'production'], 'release');
-  if (release && runtime.mode !== 'docker') invalid('production runtime');
+  if (release && runtime.mode !== 'docker') invalid('release');
   const production = release?.production === undefined ? undefined : record(release.production, ['manifestSha256', 'settings'], 'release.production');
-  const settings = production && record(production.settings, required, 'production settings');
+  const settings = production && record(production.settings, required, 'release.production.settings');
   if (settings && (entry || services.length !== 1 || services[0].memoryMiB > 256
       || !/^sha256:[a-f0-9]{64}$/.test(services[0].image!) || routing.path !== '/app'
       || secrets.some(secret => required.includes(secret.name + '_FILE')))) {
-    invalid('production Docker profile');
+    invalid('release.production');
   }
   return {
     version: 1, id, sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
     environment: { required, secrets },
-    lifecycle: { maxRuntimeMinutes: max, idleTimeoutMinutes: size(lifecycle.idleTimeoutMinutes, 1, Math.min(max, 20), 'idleTimeoutMinutes'),
-      stopSeconds: size(lifecycle.stopSeconds, 1, 30, 'stopSeconds') },
+    lifecycle: { maxRuntimeMinutes: max, idleTimeoutMinutes: size(lifecycle.idleTimeoutMinutes, 1, Math.min(max, 20), 'lifecycle.idleTimeoutMinutes'),
+      stopSeconds: size(lifecycle.stopSeconds, 1, 30, 'lifecycle.stopSeconds') },
     routing: { path: match(routing.path, /^\/(?:app)?$/, 'routing.path'),
-      cookies: distinct(list(routing.cookies, 8, v => match(v, /^[A-Za-z0-9_.-]{1,80}$/, 'cookie name'), 'cookies'), 'cookie names') },
-    ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'archiveSha256'),
-      bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'archive bytes'),
-      ...(settings && { production: { manifestSha256: match(production?.manifestSha256, shaPattern, 'manifestSha256'),
+      cookies: distinct(list(routing.cookies, 8, v => match(v, /^[A-Za-z0-9_.-]{1,80}$/, 'routing.cookies'), 'cookies'), 'routing.cookies') },
+    ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'release.archiveSha256'),
+      bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'release.bytes'),
+      ...(settings && { production: { manifestSha256: match(production?.manifestSha256, shaPattern, 'release.production.manifestSha256'),
         settings: Object.fromEntries(required.map(name =>
-        [name, match(settings[name], /^[^\x00-\x1f\x7f]{1,512}$/u, 'production setting')])) } }) } }),
+        [name, match(settings[name], /^[^\x00-\x1f\x7f]{1,512}$/u, 'release.production.settings.' + name)])) } }) } }),
   };
 }
 
@@ -163,6 +171,11 @@ export async function readContract(id: string) {
 
 export async function registerContract(path: string, replace = false) {
   const bytes = await privateFile(path, 64 * 1024);
+  return saveContract(bytes, replace);
+}
+
+export async function saveContract(bytes: Buffer, replace = false) {
+  if (bytes.length > 64 * 1024) throw new Error('Contract exceeds 64 KiB.');
   const contract = parseContract(bytes);
   const directory = catalogDirectory();
   await mkdir(directory, { recursive: true, mode: 0o700 });

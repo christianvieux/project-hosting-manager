@@ -9,11 +9,10 @@ resource "aws_dynamodb_table" "lease" {
 }
 
 locals {
-  projects_domain  = "projects.christianvieuxdev.com"
-  portfolio_origin = "https://www.christianvieuxdev.com"
-  functions        = toset(["control", "sweep", "proxy"])
-  lease_key        = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
-  proxy_arn        = "arn:aws:lambda:us-east-1:${var.account_id}:function:${local.name}-proxy"
+  projects_domain = coalesce(var.project_domain, "projects.example.com")
+  functions       = toset(["control", "sweep", "proxy"])
+  lease_key       = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
+  proxy_arn       = "arn:aws:lambda:us-east-1:${var.account_id}:function:${local.name}-proxy"
   proxy_eni_actions = [
     "ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
     "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"
@@ -89,7 +88,7 @@ resource "aws_lambda_function" "phm" {
       each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
-    each.key == "control" && var.enable_public_projects ? { PHM_PORTFOLIO_ORIGIN = local.portfolio_origin } : {})
+    each.key == "control" && var.enable_public_projects && var.project_status_origin != null ? { PHM_PORTFOLIO_ORIGIN = var.project_status_origin } : {})
   }
   dynamic "vpc_config" {
     for_each = each.key == "proxy" ? [1] : []
@@ -269,13 +268,33 @@ output "instance_id" {
 }
 
 
+variable "project_domain" {
+  type        = string
+  default     = null
+  description = "Base DNS domain for visitor URLs. PHM requests a wildcard certificate for this domain."
+  validation {
+    condition     = var.project_domain == null || can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.project_domain))
+    error_message = "Supply a lowercase DNS hostname without the wildcard prefix."
+  }
+}
+
+variable "project_status_origin" {
+  type        = string
+  default     = null
+  description = "Optional exact HTTPS origin allowed to read project status via CORS."
+  validation {
+    condition     = var.project_status_origin == null || can(regex("^https://[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.project_status_origin))
+    error_message = "Supply an HTTPS origin without a trailing slash, port, or path."
+  }
+}
+
 variable "enable_public_projects" {
   type        = bool
   default     = false
   description = "Enable public project routing and request the wildcard certificate."
   validation {
-    condition     = !var.enable_public_projects || var.enable_managed_catalog
-    error_message = "Public projects require the managed release catalog."
+    condition     = !var.enable_public_projects || (var.enable_managed_catalog && var.project_domain != null)
+    error_message = "Public projects require the managed release catalog and an explicit project_domain."
   }
 }
 

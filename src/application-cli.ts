@@ -3,19 +3,7 @@ import { loadProjects } from './config.ts';
 import { connectLocalDocker } from './docker.ts';
 import { imageIdPattern } from './isolation.ts';
 import { createLocalRuntime } from './local-runtime.ts';
-import { createParameterStore } from './secrets.ts';
-
-async function readSecret() {
-  if (process.stdin.isTTY) throw new Error('Supply the secret through the hidden stdin workflow in the onboarding guide.');
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
-    length += chunk.length;
-    if (length > 4096) throw new Error('The secret exceeds 4096 bytes.');
-    chunks.push(chunk);
-  }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
-}
+import { createParameterStore, readSecretInput } from './secrets.ts';
 
 async function main([command, id, arg, option, ...extra]: string[]) {
   const usage = 'Usage: npm run phm:app -- build <id> --reviewed | run <id> <reviewed-image-id> | '
@@ -29,7 +17,7 @@ async function main([command, id, arg, option, ...extra]: string[]) {
     const secret = project.localApplication.secrets.find(({ name }) => name === arg);
     if (!secret || (option !== undefined && option !== '--replace')) throw new Error(usage);
     const store = createParameterStore();
-    await store.put(secret.parameter, await readSecret(), option === '--replace');
+    await store.put(secret.parameter, await readSecretInput(), option === '--replace');
     console.log(`Stored SecureString for ${id}/${secret.name}.`);
     return;
   }

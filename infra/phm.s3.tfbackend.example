@@ -1,7 +1,7 @@
 bucket       = "phm-prototype-state-ACCOUNT_ID-us-east-1"
 key          = "phm/prototype/terraform.tfstate"
 region       = "us-east-1"
-profile      = "phm-admin"
+profile      = "phm-operator"
 encrypt      = true
 use_lockfile = true
 allowed_account_ids = ["ACCOUNT_ID"]

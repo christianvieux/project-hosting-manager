@@ -63,8 +63,10 @@ policy as soon as the empty API exists.
 ```sh
 umask 077
 export PHM_ACCOUNT_ID='<approved 12-digit account ID>'
-export PHM_AMI_ID='ami-0a951420c495183dc'
-python3 infra/iam/render.py --account-id "$PHM_ACCOUNT_ID" --ami-id "$PHM_AMI_ID"
+export PHM_AMI_ID='<reviewed Canonical AMI ID>'
+export PHM_LAUNCHER_HOST='demo.example.com'
+python3 infra/iam/render.py --account-id "$PHM_ACCOUNT_ID" --ami-id "$PHM_AMI_ID" \
+  --launcher-host "$PHM_LAUNCHER_HOST"
 python3 infra/iam/render.py --account-id "$PHM_ACCOUNT_ID" --ami-id "$PHM_AMI_ID" --runtime-boundary
 sed "s/ACCOUNT_ID/$PHM_ACCOUNT_ID/g" infra/phm.s3.tfbackend.example > infra/phm.s3.tfbackend
 ```
@@ -95,16 +97,16 @@ permission set itself stays unchanged.
 ## Configure the dedicated SSO profile
 
 ```sh
-aws configure sso --profile phm-admin
-aws sso login --profile phm-admin
-test "$(aws sts get-caller-identity --profile phm-admin --region us-east-1 --query Account --output text)" = "$PHM_ACCOUNT_ID"
+aws configure sso --profile phm-operator
+aws sso login --profile phm-operator
+test "$(aws sts get-caller-identity --profile phm-operator --region us-east-1 --query Account --output text)" = "$PHM_ACCOUNT_ID"
 ```
 
 In `configure sso`, use the organization’s access portal start URL and
 Identity Center region, select the approved account and `PHM-Deployment`,
 and set the CLI default region to `us-east-1`. Use the standard
 `sso:account:access` registration scope. Confirm the role is the intended
-`AWSReservedSSO_PHM-Deployment_…` role. Keep the existing profiles intact.
+`AWSReservedSSO_PHM-Deployment_…` role. Use a separate profile for deployment.
 [SSO credential setup](https://docs.aws.amazon.com/singlesignon/latest/userguide/howtogetcredentials.html)
 
 ## Plan review sequence
@@ -114,6 +116,7 @@ and set the CLI default region to `us-east-1`. Use the standard
    backends and states separate and perform no migration or imports from them.
    Ensure no unrelated Terraform or AWS environment overrides are selected.
 2. In ignored `infra/prototype.tfvars`, set `account_id` to the approved account,
+   `launcher_host` to the same value as `PHM_LAUNCHER_HOST`,
    `host_ami_id` to the approved AMI, `runtime_boundary_arn` to
    `arn:aws:iam::ACCOUNT_ID:policy/phm/phm-runtime-boundary`, and the AWS CLI
    version and SHA-256 from the [runbook](../README.md). Leave the private SSM
@@ -136,9 +139,9 @@ terraform -chdir=infra show -no-color cert.tfplan
 
 The certificate target is appropriate only to break the external DNS
 validation dependency. Review that it requests only the exact certificate for
-`phm-demo.christianvieuxdev.com`. After separately approved certificate
+the approved `launcher_host`. After separately approved certificate
 creation, add only the ACM validation CNAME reported by Terraform and wait for
-`ISSUED`. Preserve the portfolio wildcard under `projects`. The demo CNAME is
+`ISSUED`. Preserve existing project-domain records. The demo CNAME is
 a separate record, added only after gateway deployment and DNS approval.
 
 3. Generate and review a full non-targeted preview after issuance and before
@@ -161,7 +164,8 @@ terraform -chdir=infra show -no-color preview.tfplan
 
    ```sh
    PHM_API_ID="$(terraform -chdir=infra output -raw api_id)"
-   python3 infra/iam/render.py --account-id "$PHM_ACCOUNT_ID" --ami-id "$PHM_AMI_ID" --api-id "$PHM_API_ID"
+   python3 infra/iam/render.py --account-id "$PHM_ACCOUNT_ID" --ami-id "$PHM_AMI_ID" \
+     --launcher-host "$PHM_LAUNCHER_HOST" --api-id "$PHM_API_ID"
    ```
 
    The command writes `infra/api-deployment-policy.rendered.json`, including
@@ -179,14 +183,14 @@ terraform -chdir=infra show -no-color preview.tfplan
    the live API is healthy. Once the deployer can read the API and the live
    configuration matches state, obtain separate approval to clear the taint
    with `terraform -chdir=infra untaint aws_apigatewayv2_api.phm` as
-   `phm-admin` in the default workspace. Untaint changes Terraform state.
+   `phm-operator` in the default workspace. Untaint changes Terraform state.
    Then generate and review a fresh full plan. Verify the empty API is kept
    in place. The earlier preview is stale.
 [Terraform untaint](https://developer.hashicorp.com/terraform/cli/commands/untaint)
 
 ```sh
 umask 077
-AWS_PROFILE=phm-admin AWS_REGION=us-east-1 terraform -chdir=infra plan \
+AWS_PROFILE=phm-operator AWS_REGION=us-east-1 terraform -chdir=infra plan \
   -input=false -var-file=prototype.tfvars -out=prototype.tfplan
 terraform -chdir=infra show -no-color prototype.tfplan
 ```
@@ -218,7 +222,7 @@ the region. Replace it promptly as described in step 4.
 [API Gateway management actions and condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html)
 
 1. After IAM approval, an authorized account owner creates the customer-managed
-   policy in account `020457827871` with name `phm-api-bootstrap`, path
+   policy in the approved account with name `phm-api-bootstrap`, path
    `/phm/`, and the policy document above. Use the following command with the
    authorized IAM setup profile. This identity is for IAM setup only.
 
@@ -228,13 +232,13 @@ the region. Replace it promptly as described in step 4.
      --policy-document file://infra/iam/api-bootstrap-policy.json
    ```
 
-2. In the existing IAM Identity Center instance, open **Permission sets →
-   PHM-Deployment → Customer managed policies → Attach policies**. Enter
+2. In IAM Identity Center, open **PHM-Deployment** and choose **Attach policies**
+   under **Customer managed policies**. Enter
    `phm-api-bootstrap` and `/phm/`, and save. Verify provisioning succeeds
-   for account `020457827871`. If the assignment is out of date, select the
+   for the approved account. If the assignment is out of date, select the
    account under **AWS accounts**, open the **Permission sets** tab, select
    `PHM-Deployment`, choose **Update**, and confirm provisioning succeeds.
-   Renew `aws sso login --profile phm-admin`.
+   Renew `aws sso login --profile phm-operator`.
    [Update an existing permission set](https://docs.aws.amazon.com/singlesignon/latest/userguide/howtoviewandchangepermissionset.html)
 
 3. Before retrying a failed apply, confirm no PHM API was left in AWS or the
@@ -248,8 +252,8 @@ the region. Replace it promptly as described in step 4.
 
    ```sh
    umask 077
-   export AWS_PROFILE=phm-admin AWS_REGION=us-east-1
-   test "$(aws sts get-caller-identity --query Account --output text)" = 020457827871 &&
+   export AWS_PROFILE=phm-operator AWS_REGION=us-east-1
+   test "$(aws sts get-caller-identity --query Account --output text)" = "$PHM_ACCOUNT_ID" &&
    test "$(terraform -chdir=infra workspace show)" = default &&
    terraform -chdir=infra plan -input=false -lock=false -var-file=prototype.tfvars \
      -target=aws_apigatewayv2_api.phm -out=api-retry.tfplan
@@ -282,7 +286,7 @@ the region. Replace it promptly as described in step 4.
 ## Replace the bootstrap policy
 
 Run these commands only after IAM approval. Set `PHM_IAM_ADMIN_PROFILE` to
-the authorized IAM owner profile in account `020457827871`. Set
+the authorized IAM owner profile for `PHM_ACCOUNT_ID`. Set
 `PHM_SSO_ADMIN_PROFILE` and `PHM_SSO_REGION` for the existing IAM Identity
 Center instance and copy its ARN and the `PHM-Deployment` permission set ARN
 into `PHM_SSO_INSTANCE_ARN` and `PHM_PERMISSION_SET_ARN`. Set
@@ -291,7 +295,7 @@ into `PHM_SSO_INSTANCE_ARN` and `PHM_PERMISSION_SET_ARN`. Set
 ```bash
 set -e
 test "$(aws --profile "$PHM_IAM_ADMIN_PROFILE" sts get-caller-identity \
-  --query Account --output text)" = 020457827871
+  --query Account --output text)" = "$PHM_ACCOUNT_ID"
 
 aws --profile "$PHM_IAM_ADMIN_PROFILE" iam create-policy \
   --policy-name phm-api-deployment --path /phm/ \
@@ -303,7 +307,7 @@ phm_sso() {
 phm_provision() {
   phm_sso provision-permission-set --instance-arn "$PHM_SSO_INSTANCE_ARN" \
     --permission-set-arn "$PHM_PERMISSION_SET_ARN" \
-    --target-type AWS_ACCOUNT --target-id 020457827871 \
+    --target-type AWS_ACCOUNT --target-id "$PHM_ACCOUNT_ID" \
     --query 'PermissionSetProvisioningStatus.RequestId' --output text
 }
 phm_provision_status() {
@@ -312,7 +316,7 @@ phm_provision_status() {
     --query 'PermissionSetProvisioningStatus.[Status,FailureReason]' --output text
 }
 phm_get_api() {
-  aws --profile phm-admin --region us-east-1 apigatewayv2 get-api --api-id "$PHM_API_ID" \
+  aws --profile phm-operator --region us-east-1 apigatewayv2 get-api --api-id "$PHM_API_ID" \
     --query '{Id:ApiId,Name:Name,Protocol:ProtocolType,Disabled:DisableExecuteApiEndpoint,Tags:Tags}'
 }
 
@@ -324,7 +328,7 @@ phm_provision_status "$PHM_REQUEST_ID"
 ```
 
 Repeat the status command until it reports `SUCCEEDED`. Stop on failure.
-Run `aws sso login --profile phm-admin` and `phm_get_api`. Require the expected
+Run `aws sso login --profile phm-operator` and `phm_get_api`. Require the expected
 ID, `phm-prototype`, protocol `HTTP`, `Disabled: true`, and the PHM tags.
 Only then detach the temporary policy and reprovision again.
 
@@ -336,12 +340,12 @@ PHM_REQUEST_ID="$(phm_provision)"
 phm_provision_status "$PHM_REQUEST_ID"
 ```
 
-Wait for `SUCCEEDED` again, renew `phm-admin`, and repeat `phm_get_api`.
+Wait for `SUCCEEDED` again, renew `phm-operator`, and repeat `phm_get_api`.
 Keep the existing inline policy. The owner can delete the detached bootstrap
 policy after confirming it has no other IAM attachments or permission-set
 references.
 
 ```bash
 aws --profile "$PHM_IAM_ADMIN_PROFILE" iam delete-policy \
-  --policy-arn arn:aws:iam::020457827871:policy/phm/phm-api-bootstrap
+  --policy-arn "arn:aws:iam::$PHM_ACCOUNT_ID:policy/phm/phm-api-bootstrap"
 ```

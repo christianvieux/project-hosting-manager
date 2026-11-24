@@ -9,7 +9,7 @@ DIRECTORY = Path(__file__).resolve().parent
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
 
-def render(account_id, ami_id, api_id, boundary=False, vpc_id=None, lambda_read=False):
+def render(account_id, ami_id, api_id, boundary=False, vpc_id=None, lambda_read=False, launcher_host=None):
     if boundary:
         name, limit = "runtime-boundary", 6144
     elif vpc_id is not None:
@@ -21,7 +21,8 @@ def render(account_id, ami_id, api_id, boundary=False, vpc_id=None, lambda_read=
     else:
         name, limit = "deployment-permission-set", 10240
     policy = json.loads((DIRECTORY / f"{name}.json").read_text())
-    values = {"ACCOUNT_ID": account_id, "AMI_ID": ami_id, "API_ID": api_id, "VPC_ID": vpc_id}
+    values = {"ACCOUNT_ID": account_id, "AMI_ID": ami_id, "API_ID": api_id, "VPC_ID": vpc_id,
+              "LAUNCHER_HOST": launcher_host}
     content = json.dumps(policy, indent=2)
     if boundary:
         content = content.replace("ACCOUNT_ID", account_id)
@@ -46,6 +47,7 @@ def main():
     parser = argparse.ArgumentParser(description="Render a PHM inline policy, runtime boundary, or customer-managed deployment policy.")
     parser.add_argument("--account-id", required=True)
     parser.add_argument("--ami-id", required=True)
+    parser.add_argument("--launcher-host", help="exact PHM launcher DNS hostname for the deployment policies")
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument("--api-id", help="render only the customer-managed policy scoped to this HTTP API")
     policy.add_argument("--runtime-boundary", action="store_true")
@@ -60,9 +62,16 @@ def main():
         parser.error("--api-id must be a provisioned HTTP API ID")
     if args.vpc_id is not None and not re.fullmatch(r"vpc-[a-f0-9]{17}", args.vpc_id):
         parser.error("--vpc-id must be a full VPC ID")
+    if args.launcher_host is not None and not re.fullmatch(
+        r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", args.launcher_host
+    ):
+        parser.error("--launcher-host must be a lowercase DNS name")
+    if not (args.runtime_boundary or args.lambda_read or args.vpc_id) and args.launcher_host is None:
+        parser.error("--launcher-host is required for the deployment policy")
     try:
         path, content = render(args.account_id, args.ami_id, args.api_id,
-                               boundary=args.runtime_boundary, vpc_id=args.vpc_id, lambda_read=args.lambda_read)
+                               boundary=args.runtime_boundary, vpc_id=args.vpc_id, lambda_read=args.lambda_read,
+                               launcher_host=args.launcher_host)
     except ValueError as error:
         parser.error(str(error))
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temporary:

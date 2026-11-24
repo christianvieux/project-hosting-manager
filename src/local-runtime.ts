@@ -22,7 +22,7 @@ type Container = Image & {
 };
 
 export type Readiness = { ready: boolean; detail: string };
-export type LocalStatus = { state: string; readiness: Readiness; exitCode?: number };
+export type LocalStatus = { state: string; readiness: Readiness; exitCode?: number; startedAt?: number };
 export type SupervisedContainer = {
   wait(signal: AbortSignal): Promise<number | undefined>;
   stop(): Promise<void>;
@@ -395,9 +395,12 @@ export function createLocalRuntime(docker: DockerCommand, probe: Probe = probeHt
       };
     },
 
-    async status(project: ProjectConfig): Promise<LocalStatus> {
+    async status(project: ProjectConfig, includeTiming = false): Promise<LocalStatus> {
       const target = targetFor(project);
-      return statusOf(target, await managedContainer(target));
+      const container = await managedContainer(target);
+      const result = await statusOf(target, container);
+      const startedAt = Date.parse(container?.State.StartedAt ?? '');
+      return includeTiming && Number.isFinite(startedAt) ? { ...result, startedAt } : result;
     },
 
     async stop(project: ProjectConfig): Promise<boolean> {

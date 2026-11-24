@@ -32,7 +32,7 @@
       "Sid": "ManagePhmDomainTags",
       "Effect": "Allow",
       "Action": ["apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:DELETE"],
-      "Resource": "arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fdomainnames%2Fphm-demo.christianvieuxdev.com"
+      "Resource": "arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fdomainnames%2F{{LAUNCHER_HOST}}"
     }
   ]
 }

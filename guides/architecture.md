@@ -1,11 +1,14 @@
 # Architecture
 
 PHM validates and runs approved application contracts. Local operators choose
-a JSON contract in the workspace. AWS operators use the existing token-gated
-launcher and shared EC2 lease.
+a version 1 contract in the workspace. PHM Console and the CLI call the same
+catalog, runtime, and publisher. AWS operators use the token-gated launcher
+and shared EC2 lease.
 
 | Responsibility | Implementation |
 | --- | --- |
+| Loopback operator UI, authentication, and progress | [PHM Console](../src/console/server.ts) |
+| Production status and operator launcher requests | [Production client](../src/production.ts) |
 | Contract validation, registration, and exact-byte approval | [Catalog](../src/catalog.ts) |
 | Local native execution and local Docker | [Local runtime](../src/portable.ts) |
 | Docker construction and HTTP health checks | [Shared runtime](../src/contract-docker.ts) |
@@ -27,6 +30,15 @@ image from S3, AWS object storage, and starts the app. A private listener on
 the host accepts requests for the pinned release. The proxy Lambda checks
 the lease and forwards browser traffic to that listener. The one-minute
 sweep checks for expired sessions and asks EC2 to stop when a session ends.
+
+## Local operator boundary
+
+The browser uses a small loopback HTTP server with a host-only session
+cookie, request origin checks, and CSRF checks. The console writes approved
+metadata and operation results in the ignored workspace and calls the
+existing PHM modules. The configured AWS CLI profile and the launcher
+activation file stay with the local process. The Console is excluded from
+the production host bundle.
 
 ## Contracts and storage
 
@@ -66,8 +78,7 @@ files backed by host tmpfs. The host role receives app secret access by
 exact parameter ARN when required.
 
 The proxy sends managed requests to the new private origin on port 8081, with
-a release and activation identity. The original 8080 listener, bootstrap,
-Company Website, and fixture recovery procedure remain available. A stopped,
+a release and activation identity. The compatibility bootstrap and its recovery listener on port 8080 remain available. A stopped,
 expired, mismatched, or unhealthy managed session fails closed. The
 administrative hostname retains its existing shared `/app` route.
 The HTTP proxy bounds request and response bodies to 1 MiB and restricts

@@ -33,6 +33,27 @@ export async function runSupervised(project: ProjectConfig, runtime: ReturnType<
 }
 
 async function main([command, id, ...extra]: string[]): Promise<void> {
+  if ((command === 'activate' && id || ['production-status', 'production-stop'].includes(command) && !id)
+      && !extra.length) {
+    const { launcherOrigin, production } = await import('./production.ts');
+    const launcher = process.env.PHM_LAUNCHER_URL ? launcherOrigin(process.env.PHM_LAUNCHER_URL) : '';
+    const aws = production({
+      launcher, profile: process.env.AWS_PROFILE ?? '', table: process.env.PHM_LEASE_TABLE ?? '',
+      instance: process.env.PHM_INSTANCE_ID ?? '', projectDomain: process.env.PHM_PROJECT_DOMAIN ?? '',
+    }, launcher);
+    if (command === 'production-status') console.log(JSON.stringify(await aws.status(), null, 2));
+    else console.log(await aws.control(command === 'activate' ? 'start' : 'stop', id));
+    return;
+  }
+  if (command === 'secret-put' && id && extra[0] && (extra.length === 1 || extra.length === 2 && extra[1] === '--replace')) {
+    const { createParameterStore, readSecretInput } = await import('./secrets.ts');
+    const { contract } = await readContract(id);
+    const secret = contract.environment.secrets.find(({ name }) => name === extra[0]);
+    if (!secret) throw new Error('Select a declared secret reference for this application.');
+    await createParameterStore().put(secret.parameter, await readSecretInput(), extra.length === 2);
+    console.log(`Stored SecureString for ${id}/${secret.name}.`);
+    return;
+  }
   if (command === 'register' && id && (!extra.length || (extra.length === 1 && extra[0] === '--replace'))) {
     console.log('Registered ' + await registerContract(id, extra.length === 1));
     return;
@@ -88,7 +109,7 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     }
   }
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> [--public] | phm unpublish <id> | phm s3-contract <sha256>');
+    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> [--public] | phm unpublish <id> | phm activate <id> | phm production-status | phm production-stop | phm secret-put <id> <name> [--replace] | phm s3-contract <sha256>');
   }
   const projects = await loadProjects().catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' && !process.env.PHM_PROJECTS_DIR) return [];

@@ -19,6 +19,18 @@ function blob(digest: string): string {
   return 'blobs/sha256/' + digest.slice(7);
 }
 
+export async function readArchiveMetadata(archive: string, member: string, digest?: string) {
+  try {
+    const { stdout } = await exec('tar', ['-xOzf', archive, '--', member], {
+      timeout: 15_000, maxBuffer: 256 * 1024,
+    });
+    if (digest) requireMatch('sha256:' + createHash('sha256').update(stdout).digest('hex') === digest);
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error('Archive metadata is missing or invalid.');
+  }
+}
+
 export async function verifyReleaseArchive(archive: string, expected: ExpectedImage) {
   releaseIdentity(expected.project, expected.archiveSha256);
   const repository = URL.parse(expected.repository);
@@ -31,36 +43,24 @@ export async function verifyReleaseArchive(archive: string, expected: ExpectedIm
   for await (const chunk of createReadStream(archive)) hash.update(chunk);
   requireMatch(hash.digest('hex') === expected.archiveSha256);
 
-  async function readJson(member: string, digest?: string) {
-    try {
-      const { stdout } = await exec('tar', ['-xOzf', archive, '--', member], {
-        timeout: 15_000, maxBuffer: 256 * 1024,
-      });
-      if (digest) requireMatch('sha256:' + createHash('sha256').update(stdout).digest('hex') === digest);
-      return JSON.parse(stdout);
-    } catch {
-      throw new Error('Archive metadata is missing or invalid.');
-    }
-  }
-
   const tag = expected.localImage ? `phm-managed/${expected.project}:${expected.revision}`
     : `phm/${expected.project}/web:${expected.revision}`;
-  const index = await readJson('index.json');
+  const index = await readArchiveMetadata(archive, 'index.json');
   requireMatch(index.schemaVersion === 2 && Array.isArray(index.manifests) && index.manifests.length === 1, 'image index');
   const [entry] = index.manifests;
   requireMatch(entry?.digest === expected.image && (!entry.platform || (entry.platform.os === 'linux'
     && entry.platform.architecture === 'amd64')), 'manifest digest or platform');
-  const manifest = await readJson(blob(expected.image), expected.image);
+  const manifest = await readArchiveMetadata(archive, blob(expected.image), expected.image);
   requireMatch(manifest.schemaVersion === 2 && digestPattern.test(manifest.config?.digest), 'image manifest');
   if (expected.localImage) requireMatch(
     manifest.config.digest === expected.localImage || expected.image === expected.localImage, 'local image identity');
-  const layout = await readJson('manifest.json');
+  const layout = await readArchiveMetadata(archive, 'manifest.json');
   requireMatch(Array.isArray(layout) && layout.length === 1 && layout[0]?.Config === blob(manifest.config.digest)
     && Array.isArray(layout[0]?.RepoTags) && layout[0].RepoTags.length === 1 && layout[0].RepoTags[0] === tag
     && Array.isArray(layout[0].Layers) && Array.isArray(manifest.layers)
     && layout[0].Layers.length === manifest.layers.length
     && manifest.layers.every((layer: { digest: string }, i: number) => layout[0].Layers[i] === blob(layer.digest)), 'Docker archive layout');
-  const config = await readJson(blob(manifest.config.digest), manifest.config.digest);
+  const config = await readArchiveMetadata(archive, blob(manifest.config.digest), manifest.config.digest);
   requireMatch(config.architecture === 'amd64' && config.os === 'linux'
     && /^[1-9][0-9]*(?::[1-9][0-9]*)?$/.test(config.config?.User)
     && config.config?.Labels?.['org.opencontainers.image.source'] === expected.repository

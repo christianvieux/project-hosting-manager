@@ -1,5 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
 
+export class OperationError extends Error {
+  readonly status: number;
+  readonly field?: string;
+
+  constructor(status: number, message: string, field?: string) {
+    super(message);
+    this.status = status;
+    this.field = field;
+  }
+}
+
 export class CommandError extends Error {
   readonly detail: string;
 

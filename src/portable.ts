@@ -25,11 +25,11 @@ function redact(text: string, values: string[] = []): string {
     .replace(/(\b(?:set-cookie|cookie|authorization)\s*:\s*)[^\r\n]+/gi, '$1[redacted]');
 }
 
-async function environment(contract: Contract) {
+async function environment(contract: Contract, settings: NodeJS.ProcessEnv = process.env) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, LANG: 'C.UTF-8', HOST: loopback,
     PORT: String(contract.services[0].port) };
   for (const key of contract.environment.required) {
-    const value = process.env[key];
+    const value = settings[key] ?? process.env[key];
     if (!value) throw new Error('Missing environment setting: ' + key);
     env[key] = value;
   }
@@ -51,16 +51,31 @@ async function assertPortFree(port: number) {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
-async function nativeRequest(contract: Contract, method: 'status' | 'stop'): Promise<boolean> {
+async function nativeMessage(contract: Contract, method: 'status' | 'stop' | 'state'): Promise<string | undefined> {
   const file = join(state(contract), 'control.sock');
   return new Promise(resolve => {
     const socket = connect(file);
     socket.setTimeout(1200, () => socket.destroy());
     socket.once('connect', () => socket.write(method));
-    socket.once('data', chunk => { resolve(chunk.toString() === 'ok'); socket.destroy(); });
-    socket.once('error', () => resolve(false));
-    socket.once('close', () => resolve(false));
+    socket.once('data', chunk => { resolve(chunk.toString()); socket.destroy(); });
+    socket.once('error', () => resolve(undefined));
+    socket.once('close', () => resolve(undefined));
   });
+}
+
+async function nativeRequest(contract: Contract, method: 'status' | 'stop') {
+  return await nativeMessage(contract, method) === 'ok';
+}
+
+export async function nativeProcessState(contract: Contract) {
+  const reply = await nativeMessage(contract, 'state');
+  if (reply === 'running' || reply === 'starting' || reply === 'stopping') return reply;
+  if (reply === 'error' && await nativeRequest(contract, 'status')) return 'running';
+  const lock = await lstat(join(state(contract), 'start')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (lock) return Date.now() - lock.mtimeMs < 60_000 ? 'starting' : 'unknown';
+  return 'stopped';
 }
 
 function terminateGroup(pid: number, signal: NodeJS.Signals) {
@@ -77,11 +92,13 @@ export async function nativeWorker(record: Record, entry: string) {
   const logs = logFile(contract);
   const policy = createLifecyclePolicy(contract.lifecycle, () => performance.now());
   let stop = false;
+  let ready = false;
   const control = createPortServer(socket => {
     socket.setTimeout(1200, () => socket.destroy());
     socket.once('data', chunk => {
       const command = chunk.toString();
-      socket.end(command === 'status' || command === 'stop' ? 'ok' : 'error');
+      socket.end(command === 'state' ? (stop ? 'stopping' : ready ? 'running' : 'starting')
+        : command === 'status' || command === 'stop' ? 'ok' : 'error');
       if (command === 'stop') stop = true;
     });
   });
@@ -117,6 +134,7 @@ export async function nativeWorker(record: Record, entry: string) {
   try {
     await waitForContract(() => probe(contract), () => !exited && !stop);
     policy.markReady();
+    ready = true;
     let failed = 0;
     while (!stop && !exited && policy.nextDeadline().remainingMs > 0) {
       if (await probe(contract) === 'ready') failed = 0;
@@ -138,7 +156,7 @@ export async function nativeWorker(record: Record, entry: string) {
   }
 }
 
-async function native(record: Record, operation: Operation) {
+async function native(record: Record, operation: Operation, settings?: NodeJS.ProcessEnv) {
   const { contract } = record;
   if (operation === 'build') throw new Error('Prepare the trusted native entry and dependencies in PHM_HOME.');
   if (operation === 'logs') return redact(await readFile(logFile(contract), 'utf8').catch(() => 'No native logs.'));
@@ -151,7 +169,7 @@ async function native(record: Record, operation: Operation) {
     }
     throw new Error('Native supervisor did not stop.');
   }
-  await environment(contract);
+  const { env } = await environment(contract, settings);
   await approvedEntry(record);
   await mkdir(state(contract), { recursive: true, mode: 0o700 });
   await mkdir(join(dataDirectory(), 'logs'), { recursive: true, mode: 0o700 });
@@ -162,7 +180,8 @@ async function native(record: Record, operation: Operation) {
     await assertPortFree(contract.services[0].port!);
     await rm(join(state(contract), 'control.sock'), { force: true });
     const child = spawn(process.execPath, [fileURLToPath(new URL('./worker.ts', import.meta.url)), contract.id, record.fingerprint],
-      { shell: false, detached: true, stdio: 'ignore' });
+      { shell: false, detached: true, stdio: 'ignore',
+        env: { ...env, PHM_HOME: dataDirectory(), PHM_CATALOG_DIR: process.env.PHM_CATALOG_DIR } });
     await once(child, 'spawn');
     child.unref();
     await waitForContract(() => probe(contract));
@@ -170,21 +189,24 @@ async function native(record: Record, operation: Operation) {
   } finally { await rm(lock, { recursive: true, force: true }); }
 }
 
-export async function portable(record: Record, operation: Operation): Promise<string> {
+export async function portable(record: Record, operation: Operation, {
+  settings, consoleLogs = false,
+}: { settings?: NodeJS.ProcessEnv; consoleLogs?: boolean } = {}): Promise<string> {
   const { contract } = record;
   if (operation === 'doctor') {
-    await requireApproval(record);
-    await environment(contract);
-    const status = await portable(record, 'status');
+    if (contract.runtime.driver) await approvedEntry(record);
+    else await requireApproval(record);
+    await environment(contract, settings);
+    const status = await portable(record, 'status', { settings });
     if (/stopped|unavailable/.test(status)) await assertPortFree(contract.services[0].port!);
     return status;
   }
-  if (contract.runtime.mode === 'native') return native(record, operation);
-  if (!contract.runtime.driver) return directDocker(record, operation);
+  if (contract.runtime.mode === 'native') return native(record, operation, settings);
+  if (!contract.runtime.driver) return directDocker(record, operation, settings, consoleLogs);
   const docker = await connectLocalDocker();
   const entry = await approvedEntry(record);
-  const { env, sensitive } = operation === 'start' ? await environment(contract)
-    : await environment(contract).catch(() => ({ env: {}, sensitive: [] }));
+  const { env, sensitive } = operation === 'start' ? await environment(contract, settings)
+    : await environment(contract, settings).catch(() => ({ env: {}, sensitive: [] }));
   if (operation === 'logs') {
     const output = await docker(['logs', '--tail', '40', 'phm-local-' + contract.id])
       .catch(() => 'No running local container logs.');
@@ -203,21 +225,22 @@ export async function portable(record: Record, operation: Operation): Promise<st
   }
   const [code] = await once(child, 'close');
   const message = redact(output.join('').trim(), sensitive).replace(new RegExp('^' + contract.id + ' '), '');
-  if (code !== 0 && operation !== 'status') {
+  if (code !== 0 && (operation !== 'status' || !/^(?:stopped|stopped or unavailable|not running \(no container\))$/.test(message))) {
     const reported = message.split('\n').find(line => line.startsWith('Error: '));
     throw new Error(reported?.slice(7) || message.split('\n')[0] || 'Docker operation failed.');
   }
   return message || (code === 0 ? 'completed' : 'stopped');
 }
 
-async function directDocker(record: Record, operation: Operation) {
+async function directDocker(record: Record, operation: Operation, settings: NodeJS.ProcessEnv | undefined,
+  consoleLogs: boolean) {
   const { contract } = record;
-  await requireApproval(record);
+  if (operation === 'start' || operation === 'build') await requireApproval(record);
   if (contract.services.length !== 1) throw new Error('A multi-service Docker contract requires a reviewed local driver.');
   const service = contract.services[0];
   const label = 'io.phm.contract=' + contract.id;
   const name = 'phm-contract-' + contract.id;
-  const config = operation === 'start' ? await environment(contract) : { env: {}, sensitive: [] };
+  const config = operation === 'start' ? await environment(contract, settings) : { env: {}, sensitive: [] };
   const docker = await connectLocalDocker(config.env);
   const find = () => docker(['ps', '-a', '--no-trunc', '--filter', 'label=' + label,
     '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).then(value => value.trim());
@@ -227,7 +250,11 @@ async function directDocker(record: Record, operation: Operation) {
     return 'stopped';
   }
   if (operation === 'logs') {
-    const { sensitive } = await environment(contract).catch(() => ({ sensitive: [] }));
+    if (consoleLogs && running) {
+      const access = await docker(['container', 'inspect', '--format', '{{index .Config.Labels "io.phm.console-logs"}}', running]);
+      if (access.trim() !== 'enabled') throw new Error('This Docker session requires local operator access to its logs.');
+    }
+    const { sensitive } = await environment(contract, settings).catch(() => ({ sensitive: [] }));
     return running ? redact(await docker(['logs', '--tail', '40', running]), sensitive) : 'No running container logs.';
   }
   if (operation === 'status') return running ? probe(contract) : 'stopped';
@@ -236,6 +263,7 @@ async function directDocker(record: Record, operation: Operation) {
   await assertPortFree(service.port!);
   const env = [...contract.environment.required, ...contract.environment.secrets.filter(item => item.local).map(item => item.name)];
   const id = await startContractContainer(docker, contract, { name, label, environment: env,
+    allowConsoleLogs: !contract.environment.secrets.length && !contract.environment.required.length,
     network: ['-p', '127.0.0.1:' + service.port + ':' + (service.containerPort ?? service.port)] });
   try {
     await waitForContract(() => probe(contract), async () => await find() === id);

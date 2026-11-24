@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "id": "hello-docker",
+  "sources": [
+    { "url": "https://github.com/example-org/hello", "commit": "" }
+  ],
+  "services": [
+    {
+      "id": "web",
+      "image": "",
+      "port": 4330,
+      "containerPort": 8080,
+      "memoryMiB": 128,
+      "health": { "path": "/health", "status": 200 }
+    }
+  ],
+  "runtime": { "mode": "docker" },
+  "environment": { "required": [], "secrets": [] },
+  "lifecycle": { "idleTimeoutMinutes": 5, "maxRuntimeMinutes": 15, "stopSeconds": 5 },
+  "routing": { "path": "/app", "cookies": [] }
+}

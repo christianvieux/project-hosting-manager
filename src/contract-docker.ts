@@ -3,9 +3,14 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { Contract } from './catalog.ts';
 import type { DockerCommand } from './docker.ts';
 
+const probeTimeoutMs = 1200;
+const startupAttempts = 30;
+const startupIntervalMs = 300;
+export const contractStartupBudgetMs = startupAttempts * (probeTimeoutMs + startupIntervalMs);
+
 export async function probeContract(contract: Contract, socketPath?: string, signal?: AbortSignal) {
   const { port, health } = contract.services[0];
-  const deadline = AbortSignal.timeout(1200);
+  const deadline = AbortSignal.timeout(probeTimeoutMs);
   return new Promise<string>(resolve => {
     const probe = request({
       ...(socketPath ? { socketPath } : { host: '127.0.0.1', port }),
@@ -20,16 +25,16 @@ export async function probeContract(contract: Contract, socketPath?: string, sig
 }
 
 export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true) {
-  for (let attempt = 0; attempt < 30 && await alive(); attempt++) {
+  for (let attempt = 0; attempt < startupAttempts && await alive(); attempt++) {
     if (await readiness() === 'ready' && await alive()) return;
-    await pause(300);
+    await pause(startupIntervalMs);
   }
   throw new Error('Application failed its startup health check.');
 }
 
 export async function startContractContainer(docker: DockerCommand, contract: Contract,
-  { name, label, network, environment, mount, logs = true, signal, image = contract.services[0].image! }: {
-    name: string; label: string; network: string[]; environment: string[]; mount?: string; logs?: boolean;
+  { name, label, network, environment, mount, logs = true, allowConsoleLogs = false, signal, image = contract.services[0].image! }: {
+    name: string; label: string; network: string[]; environment: string[]; mount?: string; logs?: boolean; allowConsoleLogs?: boolean;
     signal?: AbortSignal; image?: string;
   }) {
   const service = contract.services[0];
@@ -39,7 +44,7 @@ export async function startContractContainer(docker: DockerCommand, contract: Co
     throw new Error('The image has an invalid identity or declares implicit volumes.');
   }
   const id = (await docker(['container', 'run', '--detach', '--rm', '--name', name, '--label', label, '--read-only',
-    '--pull', 'never', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    ...(allowConsoleLogs ? ['--label', 'io.phm.console-logs=enabled'] : []), '--pull', 'never', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--ipc', 'private', '--ulimit', 'core=0:0', '--no-healthcheck',
     '--pids-limit', '96', '--memory', service.memoryMiB + 'm', '--cpus', '0.5',
     ...(logs ? ['--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1'] : ['--log-driver', 'none']),

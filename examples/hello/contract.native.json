@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "hello",
+  "sources": [],
+  "services": [
+    {
+      "id": "web",
+      "port": 4329,
+      "memoryMiB": 128,
+      "health": { "path": "/health", "status": 200 }
+    }
+  ],
+  "runtime": {
+    "mode": "native",
+    "driver": {
+      "entry": "packaging/hello/server.mjs",
+      "sha256": "",
+      "args": []
+    }
+  },
+  "environment": { "required": [], "secrets": [] },
+  "lifecycle": { "idleTimeoutMinutes": 5, "maxRuntimeMinutes": 15, "stopSeconds": 5 },
+  "routing": { "path": "/", "cookies": [] }
+}

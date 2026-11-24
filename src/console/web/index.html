@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>PHM Console</title>
+  <link rel="stylesheet" href="/console.css">
+  <script type="module" src="/console.js"></script>
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="panel login-panel">
+      <span class="mark" aria-hidden="true">PH</span>
+      <h1>PHM Console</h1>
+      <p class="muted">Manage applications from this computer.</p>
+      <label>Console password <input id="password" type="password" autocomplete="current-password" required autofocus maxlength="256"></label>
+      <button class="primary" type="submit">Sign in</button>
+      <p id="login-message" role="alert"></p>
+    </form>
+  </div>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#local/overview"><span class="mark" aria-hidden="true">PH</span><span>PHM Console</span></a>
+      <div class="environment-switch" aria-label="Environment">
+        <a href="#local/overview" data-environment="local">Local</a>
+        <a href="#aws/overview" data-environment="aws">AWS</a>
+      </div>
+      <nav id="sections" aria-label="Console"></nav>
+      <div class="sidebar-footer">
+        <span class="dot"></span> Local console
+        <button id="logout" class="text-button">Sign out</button>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1">
+      <div id="page"></div>
+      <div id="notice" class="notice" role="status" hidden></div>
+    </main>
+  </div>
+  <dialog id="confirmation">
+    <form method="dialog" id="confirm-form">
+      <h2 id="confirm-title">Confirm operation</h2>
+      <p id="confirm-message"></p>
+      <label id="confirm-label" for="confirm-value">Confirmation</label>
+      <input id="confirm-value" autocomplete="off" required>
+      <div class="actions">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button class="danger" id="confirm-submit" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

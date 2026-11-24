@@ -1,172 +1,103 @@
 # Project Hosting Manager
 
-Project Hosting Manager (PHM) starts applications on demand and stops them
-when a session ends. It is for developers and small teams who want to try
-an app locally or host an occasional demo without paying to keep a server
-running around the clock.
+PHM runs reviewed applications on demand. Use it to test a pinned release
+locally or put a small HTTP demo online for a short session, then stop the
+compute when the session ends. A version 1 contract describes the runtime,
+ports, health check, configuration, and limits.
 
-## Supported environments
-
-Local use needs no AWS account. The cloud rollout is designed for AWS.
-
-| Mode | What you need | What you can run |
-| --- | --- | --- |
-| Local native | Linux, Node.js 24, and Unix sockets | A trusted Node.js HTTP app with a reviewed entry file and its dependencies. It runs as your local user and should bind to loopback. |
-| Local Docker | Linux, Node.js 24, Docker Engine 28 or later, and access to a local Docker socket | A Linux HTTP app from a pinned Docker image. The direct workflow runs one service with a loopback-only port. |
-| AWS production | The managed PHM stack, a Linux x86-64 host with Docker, and approved AWS access | One reviewed Linux x86-64 Docker HTTP service per session under `/app`. The container uses a read-only filesystem and disabled networking. |
-
-A Docker image packages the app and its runtime dependencies. The managed
-AWS workflow expects a self-contained service. It leaves application
-databases, persistent volumes, and outbound integrations to separate
-application infrastructure. Linux is the verified local environment.
+Use **PHM Console** for the guided browser workflow or **`phm`** for the same
+registry and runtime from a terminal. Both use the ignored local workspace.
+The console runs on your computer and needs no additional cloud resources.
 
 ## Quick start
 
-Run these commands from a fresh checkout on Linux with Node.js 24 and
-`curl`. This example creates a tiny local HTTP server and its contract.
-Choose another port in the example if 4329 is in use.
+Use Node.js 24 on Linux or WSL and a browser on the same computer. From a
+fresh checkout, run these commands:
 
 ```sh
 npm ci
-mkdir -p workspace/packaging/hello
-cat > workspace/packaging/hello/server.mjs <<'APP'
-import { createServer } from 'node:http';
-
-createServer((request, response) => {
-  if (request.url === '/ready') return response.end('ready');
-  if (request.url === '/app') return response.end('Hello from PHM');
-  response.writeHead(404).end();
-}).listen(Number(process.env.PORT), process.env.HOST);
-APP
-
-node --input-type=module <<'CONTRACT'
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-
-const entry = 'packaging/hello/server.mjs';
-const sha256 = createHash('sha256').update(readFileSync('workspace/' + entry)).digest('hex');
-const contract = {
-  version: 1, id: 'hello', sources: [],
-  services: [{ id: 'web', port: 4329, memoryMiB: 64, health: { path: '/ready', status: 200 } }],
-  runtime: { mode: 'native', driver: { entry, sha256, args: [] } },
-  environment: { required: [], secrets: [] },
-  lifecycle: { idleTimeoutMinutes: 5, maxRuntimeMinutes: 10, stopSeconds: 2 },
-  routing: { path: '/app', cookies: [] },
-};
-writeFileSync('workspace/packaging/hello/contract.json', JSON.stringify(contract, null, 2) + '\n');
-CONTRACT
-
-npm run phm -- register workspace/packaging/hello/contract.json
-npm run phm -- validate hello
-npm run phm -- inspect hello
-npm run phm -- approve hello
-npm run phm -- start hello
-curl http://127.0.0.1:4329/app
-npm run phm -- status hello
-npm run phm -- stop hello
+node examples/hello/prepare.mjs
+npm run console -- init
+npm run console
 ```
 
-Expect `Hello from PHM`, then `hello ready` and `hello stopped`. The
-catalog starts empty. PHM keeps your contracts, app files, runtime data,
-and credentials in the ignored [workspace](workspace/README.md). Git
-tracks its README and ignore rules. Set `PHM_HOME` to an absolute path
-to use a workspace elsewhere.
+Set a password of at least 14 characters when prompted. Open
+[PHM Console](http://phm.localhost:4427/) and sign in. In **Local → Contract editor**,
+import `workspace/packaging/hello/contract.native.json`, validate it, and
+choose **Register application**. In **Applications**, review the contract and
+the example source, approve it, and choose **Start locally**.
 
-## How it works
+Open [the hello app](http://127.0.0.1:4329/). Expect `Hello from PHM.`
+Use the app’s **Diagnostics** to see the health check and available logs.
+**Starting** means PHM is still waiting for readiness. Stop the app from
+**Applications** when you finish. The example needs no AWS account, Docker, or private configuration.
+[Example source](examples/hello/)
 
-An application **contract** is a JSON file that tells PHM what to run,
-where it listens, and how to tell when it is ready. Registering makes the
-app visible locally. Approval records the exact contract and, for a local
-entry file, checks its SHA-256 digest, a fingerprint of the file contents.
-Edit the app or contract, then generate and approve the updated contract
-before starting it again.
+## Where PHM runs
 
-```mermaid
-flowchart LR
-    C["Approved contract"] --> P["PHM"]
-    O["Operator starts an app"] --> P
-    P --> L["Local Node.js or Docker"]
-    P --> S["AWS launcher and session record"]
-    V["Browser opens /app"] --> S --> H["Private Docker origin on EC2"]
-```
-
-In the example, PHM starts the app and waits for `/ready` before reporting
-`ready`. You open `/app` and stop it when finished. In AWS, a **lease** is
-the session record that reserves the shared host for one approved release.
-The launcher stays available between sessions. Requests reach the private
-host after readiness succeeds, and PHM stops the host when the lease ends.
-
-## AWS deployment
-
-An operator sets up the AWS account, scoped roles, domain and certificate,
-and Terraform state. Terraform describes the infrastructure, including
-the web gateway, a shared EC2 virtual machine, S3 object storage, and the
-DynamoDB table that stores release selections and leases. The operator
-uses AWS CLI v2 and Terraform with approved credentials and prepares the
-engine bundle on Linux x86-64 with Node.js 24.
-
-After installation, approve and publish a contract and image archive.
-The launcher can select the release without an engine redeploy. PHM handles
-activation, readiness, HTTPS routing, and shutdown. For a secret, the operator
-stores a SecureString in AWS Systems Manager Parameter Store and grants the
-host access to its exact name. PHM gives the app a read-only file in memory.
-The contract contains only the reference.
-
-The included AWS design shares one host and powers it down between sessions.
-Its two-start UTC limit, inactivity timeout, maximum session length, and
-independent watchdog bound compute use. About $3 per month is a target for
-this existing setup under light usage. Storage, requests, traffic, and
-running time affect the bill.
-
-See the [AWS deployment and recovery runbook](infra/README.md) for setup
-and the [operations guide](guides/operations.md) for publishing an app
-and recovering a failed session.
-
-## Public project demos
-
-Once [project DNS is configured](infra/README.md#enable-public-project-domains),
-an approved project can use `https://<project-id>.projects.christianvieuxdev.com/`.
-Publish with `npm run phm -- publish <id> <archive> --public` to opt in.
-Visitors can open a ready app or click **Start demo** to start a sleeping
-one. The page resumes startup on refresh and opens `/app` when ready.
-The shared host's two daily starts and session limits apply.
-
-The portfolio can read project status anonymously at
-`GET /__phm/projects/<id>` on the PHM launcher. The API permits browser
-reads from `https://www.christianvieuxdev.com`. Polling leaves activation
-and idle timers alone.
-
-```js
-const url = 'https://phm-demo.christianvieuxdev.com/__phm/projects/';
-const response = await fetch(url + encodeURIComponent(projectId), {
-  credentials: 'omit',
-});
-if (!response.ok) throw new Error('Project status unavailable');
-const { project, state, reason } = await response.json();
-```
-
-The response contains `project` and `state`. States are `sleeping`,
-`starting`, `online`, `stopping`, `busy`, `unavailable`, and
-`not_published`. An unavailable response can include `reason: "startup_failed"`.
-The portfolio needs only the read endpoint and the project's visitor URL.
-
-## Common problems
-
-| What you see | What to check |
+| Workflow | Requirements |
 | --- | --- |
-| Approval required | Run `npm run phm -- inspect <id>`, then approve the reviewed contract. |
-| Port already in use | Find the listener or choose a free port, then approve the updated contract. |
-| App stays unready | Run `npm run phm -- doctor <id>` and `npm run phm -- logs <id>`. Check the expected port, health route, and runtime file permissions. |
-| AWS returns HTTP 503 | Check the launcher status. An offline session normally returns 503 at `/app`. For a starting session, check the managed host journal through the approved diagnostic path. |
+| Local native | Node.js 24 and reviewed JavaScript. Runs as the current user. |
+| Local Docker | Docker Engine 28 or later on a local socket, with the reviewed image already built or loaded. |
+| AWS production | AWS CLI v2, a deployed PHM stack, an authorized profile, and one reviewed Linux x86-64 Docker image. The guide covers stack setup separately. |
+| Anonymous visitor launch | The managed catalog, an HTTPS project domain mapping, and an explicitly public release. |
 
-## Limitations
+Managed production is for self-contained HTTP apps. It provides one shared
+host, a private container network, and bounded HTTP forwarding through
+`/app`. Databases, durable application data, outbound networking, DNS, and
+streaming workloads require separate infrastructure or a different runtime
+design. [Architecture](guides/architecture.md)
 
-The current production profile runs one app at a time and supports
-buffered HTTP through `/app`. Streaming and WebSockets are outside that
-profile. The independent watchdog powered off the host in a shortened
-live test. A full 65-minute wait and the separate legacy fixture rollback
-command remain unexercised. See the [verification summary](infra/README.md#verification-status).
+## Connect to AWS
 
-- [Architecture](guides/architecture.md) explains the request path and isolation.
-- [Operations](guides/operations.md) covers release publication, secrets, and diagnosis.
-- [Development](guides/development.md) covers contracts, tests, and contributions.
+If your organization uses IAM Identity Center, create a dedicated profile
+for the approved account and role. Verify the identity before publishing or
+controlling the host.
+
+```sh
+aws configure sso --profile phm-operator
+aws sso login --profile phm-operator
+aws sts get-caller-identity --profile phm-operator --region us-east-1
+```
+
+In **AWS → Settings**, enter the profile, region, artifact bucket, lease table,
+instance ID, and deployed launcher URL. Save and restart the console, then
+choose **Check production**. Role permissions determine which reads and
+mutations succeed. Set up the local activation file only if you will start
+or stop production from the console. [Console setup](guides/console.md#connect-to-an-installed-aws-stack) · [AWS CLI SSO](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
+
+## Release and operate apps
+
+1. Pin and review the source and runtime. Prepare a reviewed Dockerfile if
+   the target is AWS.
+2. Create or import the contract, validate it, and approve the saved
+   fingerprint. Editing the saved contract changes what PHM will approve.
+3. Start locally and check the real URL, health response, and diagnostics.
+4. For AWS, export the reviewed image, verify its archive metadata, and
+   approve the final contract. Publish it from **AWS → Deployment**.
+5. Confirm activation or configure the optional visitor URL. Check readiness
+   and stop the session from **Applications** when finished.
+
+The [manual deployment guide](guides/operations.md) covers the terminal path,
+including `register`, `validate`, `approve`, `start`, `publish`, `activate`,
+`production-status`, `production-stop`, and `unpublish`. Use the
+[contract reference](guides/contracts.md) when adapting an app and the
+[AWS runbook](infra/README.md) when installing or updating the infrastructure.
+
+Ordinary settings and secret references have separate fields. Local settings
+come from the launch environment or the Console's private workspace settings.
+Production ordinary settings go in the release contract. Actual secrets live
+in owner-only local files or AWS Parameter Store SecureStrings.
+[Configuration and troubleshooting](guides/console.md#environment-and-secrets)
+
+## How PHM limits cost
+
+The production host runs only during a lease. PHM allows one active lease and
+two starts per UTC day, stops idle or expired sessions, and has an independent
+host shutdown timer. The stopped host retains chargeable storage. The reference
+deployment targets about **$3 per month under light use**, subject to regional
+prices and traffic. [Cost model](infra/README.md#cost-estimate)
+
+For startup problems, begin with the Console's **Diagnostics** view or
+`npm run phm -- doctor <id>`. For development and verification commands,
+see [Development](guides/development.md).

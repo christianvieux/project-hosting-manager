@@ -16,10 +16,10 @@ export async function awsJson(args: string[], timeout = 15_000) {
   return output.trim() ? JSON.parse(output) : undefined;
 }
 
-export async function readRuntimeRow(key: string) {
+export async function readRuntimeRow(key: string, run = awsJson) {
   const table = process.env.PHM_LEASE_TABLE;
   if (!table || !/^[A-Za-z0-9_.-]{3,255}$/.test(table)) throw new Error('Set PHM_LEASE_TABLE to the PHM lease table.');
-  const result = await awsJson(['dynamodb', 'get-item', '--table-name', table, '--consistent-read',
+  const result = await run(['dynamodb', 'get-item', '--table-name', table, '--consistent-read',
     '--key', JSON.stringify({ pk: { S: key } })]);
   return { table, item: result?.Item };
 }
@@ -30,7 +30,7 @@ async function updateCatalog(id: string, entry?: object) {
   loadReleaseCatalog(current, true);
   const catalog = new Map(Object.entries(JSON.parse(current ?? '{}')));
   if (entry) catalog.set(id, entry);
-  else if (!catalog.delete(id)) return;
+  else if (!catalog.delete(id)) return false;
   const next = JSON.stringify(Object.fromEntries(catalog));
   loadReleaseCatalog(next, true);
   const names = { '#v': 'version' };
@@ -42,6 +42,7 @@ async function updateCatalog(id: string, entry?: object) {
     : ['--condition-expression', 'attribute_not_exists(pk)'])]).catch(() => {
     throw new Error('Catalog write was rejected or unconfirmed. Inspect the catalog before retrying.');
   });
+  return true;
 }
 
 async function putImmutable(key: string, file: string, hex: string) {
@@ -56,9 +57,12 @@ async function putImmutable(key: string, file: string, hex: string) {
   }
 }
 
-export async function publishRelease(id: string, archive: string, visitorAccess = false) {
+export async function publishRelease(id: string, archive: string, visitorAccess = false, expectedFingerprint?: string) {
   const record = await readContract(id);
   const { contract, fingerprint } = record;
+  if (expectedFingerprint && expectedFingerprint !== fingerprint) {
+    throw new Error('The approved contract changed. Review its current fingerprint before publishing.');
+  }
   await requireApproval(record);
   const release = productionRelease(contract);
   const legacy = await loadProjects().catch((error: NodeJS.ErrnoException) => {
@@ -99,5 +103,5 @@ export async function publishRelease(id: string, archive: string, visitorAccess 
 
 export async function unpublishRelease(id: string) {
   if (!idPattern.test(id) || id === legacyProject) throw new Error('Invalid managed application ID.');
-  await updateCatalog(id);
+  return updateCatalog(id);
 }
