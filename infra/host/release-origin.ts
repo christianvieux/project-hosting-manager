@@ -1,0 +1,65 @@
+import { createServer } from 'node:http';
+import { isIPv4 } from 'node:net';
+import { activationIdentity, releaseIdentity, type Release } from '../runtime/releases.ts';
+import { bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
+
+export function createReleaseOrigin(release: Release, publicHost: string, backend: number | string, activation?: string) {
+  const releaseId = releaseIdentity(release.project, release.archiveSha256);
+  const identity = activation === undefined ? releaseId : activationIdentity(releaseId, activation);
+  const host = URL.parse(`https://${publicHost}`);
+  const validBackend = typeof backend === 'number'
+    ? Number.isInteger(backend) && backend >= 1024 && backend <= 65535
+    : backend.startsWith('/') && !backend.includes('\0');
+  if (host?.origin !== `https://${publicHost}` || !validBackend) {
+    throw new Error('Invalid managed origin settings.');
+  }
+  return createServer({ requestTimeout: 5_000, headersTimeout: 2_000 }, async (req, res) => {
+    if (req.headers[releaseHeader] !== identity || req.headers.host !== publicHost
+        || !req.method || !req.url) {
+      res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end('Application unavailable');
+      return;
+    }
+    res.setHeader(releaseHeader, identity);
+    const [rawPath, query = ''] = req.url.split(/\?(.*)/s, 2);
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        bytes += chunk.length;
+        if (bytes > bodyLimit) {
+          res.writeHead(413, { connection: 'close' }).end('Request too large');
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const response = await forward({
+        requestContext: { domainName: publicHost, http: { method: req.method } },
+        rawPath, rawQueryString: query,
+        headers: Object.fromEntries(Object.entries(req.headers).map(([name, value]) =>
+          [name, Array.isArray(value) ? value.join(', ') : value])),
+        body: Buffer.concat(chunks).toString('base64'),
+        isBase64Encoded: true,
+      }, '127.0.0.1', typeof backend === 'number' ? backend : 0, undefined, undefined,
+      typeof backend === 'string' ? backend : undefined);
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (value !== undefined) res.setHeader(name, value);
+      }
+      if (response.cookies?.length) res.setHeader('set-cookie', response.cookies);
+      res.statusCode = response.statusCode;
+      res.end(Buffer.from(response.body, response.isBase64Encoded ? 'base64' : 'utf8'));
+    } catch {
+      res.writeHead(503, { connection: 'close' }).end('Application unavailable');
+    }
+  });
+}
+
+if (import.meta.main) {
+  const [listen, listenPort, backend, host, project, archiveSha256, activation, ...extra] = process.argv.slice(2);
+  const port = Number(listenPort);
+  if (extra.length || !isIPv4(listen ?? '') || listen === '0.0.0.0' || !Number.isInteger(port)
+      || port < 1024 || port > 65535 || port === Number(backend) || !host || !project || !archiveSha256) {
+    throw new Error('Usage: release-origin.ts <listen-ip> <listen-port> <loopback-port> <public-host> <project> <archive-sha256>');
+  }
+  createReleaseOrigin({ project, archiveSha256 }, host, backend?.startsWith('/') ? backend : Number(backend), activation)
+    .listen(port, listen);
+}

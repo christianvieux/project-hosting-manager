@@ -1,11 +1,8 @@
 import { lstat, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dataDirectory } from './paths.ts';
 import { runCommand } from './command.ts';
 import type { ServiceConfig } from './config.ts';
-
-const workspace = fileURLToPath(new URL('../.phm/', import.meta.url));
-const packaging = fileURLToPath(new URL('../packaging/', import.meta.url));
 
 async function readBuildFiles(directory: string): Promise<string[]> {
   const input: unknown = JSON.parse(await readFile(join(directory, 'files.json'), 'utf8'));
@@ -22,7 +19,8 @@ export async function withBuildContext<T>(
   repository: ServiceConfig['repository'],
   build: (context: string, dockerfile: string, imageIdFile: string) => Promise<T>,
 ): Promise<T> {
-  const directory = join(packaging, projectId);
+  const directory = join(dataDirectory(), 'packaging', projectId);
+  const workspace = join(dataDirectory(), 'state', 'build');
   const files = await readBuildFiles(directory);
   await mkdir(workspace, { recursive: true, mode: 0o700 });
   const temporary = await mkdtemp(join(workspace, 'build-'));

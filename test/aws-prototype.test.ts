@@ -262,7 +262,9 @@ async function launcher(...replies: (LauncherReply | Error)[]) {
   assert.ok(script);
   const status = { textContent: '' };
   const input = { value: token };
+  const project = { value: '' };
   const requests: string[] = [];
+  const requestHeaders: Record<string, string>[] = [];
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
   let now = 0;
@@ -274,13 +276,15 @@ async function launcher(...replies: (LauncherReply | Error)[]) {
     querySelector(selector: string) {
       if (selector === '#status') return status;
       if (selector === '#token') return input;
+      if (selector === '#project') return project;
       return { addEventListener: (_event: string, handler: typeof submit) => { submit = handler; } };
     },
   };
   runInNewContext(script, {
     document, AbortSignal, Date: { now: () => now },
-    fetch: async (url: string) => {
+    fetch: async (url: string, options: { headers?: Record<string, string> }) => {
       requests.push(url);
+      requestHeaders.push(options.headers ?? {});
       const reply = replies.shift();
       if (!reply || reply instanceof Error) throw reply ?? new Error('Unexpected request');
       return { ...reply, ok: reply.status < 300, json: async () => ({ state: reply.state, code: reply.code }) };
@@ -290,7 +294,7 @@ async function launcher(...replies: (LauncherReply | Error)[]) {
   });
   await setImmediate();
   return {
-    status, input, requests, timers,
+    status, input, project, requests, requestHeaders, timers,
     async tick(elapsed = 10000) {
       now += elapsed;
       const timer = timers.entries().next().value;
@@ -301,8 +305,18 @@ async function launcher(...replies: (LauncherReply | Error)[]) {
     },
     visible(value: boolean) { document.hidden = !value; onVisibility(); },
     start: () => submit({ preventDefault() {}, submitter: { value: 'start' } }),
+    stop: () => submit({ preventDefault() {}, submitter: { value: 'stop' } }),
   };
 }
+
+test('launcher sends its selected application only when starting', async () => {
+  const page = await launcher(statusReply('offline'), { status: 202, state: 'accepted' }, { status: 202, state: 'stopping' });
+  page.project.value = 'recipe-app';
+  await page.start();
+  assert.equal(page.requestHeaders[1]['X-PHM-Project'], 'recipe-app');
+  await page.stop();
+  assert.equal(page.requestHeaders[2]['X-PHM-Project'], undefined);
+});
 
 test('launcher resumes polling on a reload while starting and stops at ready', async () => {
   const page = await launcher(statusReply('starting'), statusReply('starting'), statusReply('ready'));

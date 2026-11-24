@@ -1,0 +1,192 @@
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { dataDirectory, storageDirectory } from './paths.ts';
+
+export const idPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const shaPattern = /^[a-f0-9]{64}$/;
+const envPattern = /^[A-Z_][A-Z0-9_]{0,95}$/;
+const relativePath = /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+
+type Source = { url: string; commit: string };
+type Runnable = { entry: string; sha256: string; args: string[] };
+type Service = {
+  id: string; image?: string; port?: number; containerPort?: number; args?: string[]; memoryMiB: number; health?: { path: string; status: number };
+};
+export type Contract = {
+  version: 1;
+  id: string;
+  sources: Source[];
+  services: Service[];
+  runtime: { mode: 'docker' | 'native'; driver?: Runnable };
+  environment: { required: string[]; secrets: { name: string; parameter: string; local: boolean }[] };
+  lifecycle: { idleTimeoutMinutes: number; maxRuntimeMinutes: number; stopSeconds: number };
+  routing: { path: string; cookies: string[] };
+  release?: { archiveSha256: string; bytes: number };
+};
+
+function invalid(field: string): never { throw new Error('Invalid contract field: ' + field); }
+function record(value: unknown, keys: string[], field: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype
+      || Object.keys(value).some(key => !keys.includes(key))) invalid(field);
+  return value as Record<string, unknown>;
+}
+function match(value: unknown, pattern: RegExp, field: string): string {
+  if (typeof value !== 'string' || !pattern.test(value)) invalid(field);
+  return value;
+}
+function size(value: unknown, min: number, max: number, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) invalid(field);
+  return value;
+}
+function list<T>(value: unknown, max: number, parse: (value: unknown) => T, field: string): T[] {
+  if (!Array.isArray(value) || value.length > max) invalid(field);
+  return value.map(parse);
+}
+function distinct<T>(values: T[], field: string): T[] {
+  if (new Set(values).size !== values.length) invalid(field);
+  return values;
+}
+
+export function validateContract(input: unknown): Contract {
+  const value = record(input, ['version', 'id', 'sources', 'services', 'runtime', 'environment', 'lifecycle', 'routing', 'release'], 'contract');
+  if (value.version !== 1) invalid('version');
+  const id = match(value.id, idPattern, 'id');
+  const sources = list(value.sources, 8, input => {
+    const source = record(input, ['url', 'commit'], 'source');
+    const url = match(source.url, /^https:\/\/[^\s@?#\\]+\/[^\s@?#\\]+$/, 'source.url');
+    if (!URL.canParse(url)) invalid('source.url');
+    return { url, commit: match(source.commit, /^[a-f0-9]{40}$/, 'source.commit') };
+  }, 'sources');
+  const runtime = record(value.runtime, ['mode', 'driver'], 'runtime');
+  if (runtime.mode !== 'native' && runtime.mode !== 'docker') invalid('runtime.mode');
+  const driver = runtime.driver === undefined ? undefined : record(runtime.driver, ['entry', 'sha256', 'args'], 'runtime.driver');
+  if (runtime.mode === 'native' && !driver) invalid('runtime.driver');
+  const entry = driver && {
+    entry: match(driver.entry, relativePath, 'entry'),
+    sha256: match(driver.sha256, shaPattern, 'entry digest'),
+    args: list(driver.args, 16, arg => match(arg, /^[^\x00-\x1f\x7f]{0,512}$/u, 'entry argument'), 'entry arguments'),
+  };
+  const services = list(value.services, 8, input => {
+    const service = record(input, ['id', 'image', 'port', 'containerPort', 'args', 'memoryMiB', 'health'], 'service');
+    const health = service.health === undefined ? undefined : record(service.health, ['path', 'status'], 'service.health');
+    return {
+      id: match(service.id, idPattern, 'service.id'),
+      memoryMiB: size(service.memoryMiB, 16, 896, 'memoryMiB'),
+      ...(service.args !== undefined && { args: list(service.args, 24, arg => match(arg, /^[^\x00-\x1f\x7f]{1,512}$/u, 'container argument'), 'container arguments') }),
+      ...(service.image !== undefined && { image: match(service.image, /^(?:[a-z0-9./_-]+@)?sha256:[a-f0-9]{64}$/, 'image') }),
+      ...(service.containerPort !== undefined && { containerPort: size(service.containerPort, 1024, 65535, 'containerPort') }),
+      ...(service.port !== undefined && { port: size(service.port, 1024, 65535, 'port') }),
+      ...(health && { health: { path: match(health.path, /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/, 'health.path'), status: size(health.status, 200, 599, 'health.status') } }),
+    };
+  }, 'services');
+  if (!services.length || !services[0].port || !services[0].health || (!sources.length && !entry)) invalid('services or sources');
+  distinct(services.map(s => s.id), 'service IDs');
+  if ((runtime.mode === 'native' && services.length !== 1) || (runtime.mode === 'docker' && services.some(s => !s.image))) invalid('runtime services');
+  distinct(services.flatMap(s => s.port === undefined ? [] : [s.port]), 'service ports');
+
+  const env = record(value.environment, ['required', 'secrets'], 'environment');
+  const variable = (name: unknown) => {
+    const key = match(name, envPattern, 'environment name');
+    if (/^(?:AWS_|PHM_|NODE_|LD_|DYLD_|DOCKER_|NPM_)/.test(key) || ['PATH', 'HOME', 'PORT', 'HOST', 'ENV', 'IFS', 'SHELL', 'BASH_ENV'].includes(key)) invalid('reserved environment name');
+    return key;
+  };
+  const required = list(env.required, 16, variable, 'required environment');
+  const secrets = list(env.secrets, 16, input => {
+    const secret = record(input, ['name', 'parameter', 'local'], 'secret');
+    const name = variable(secret.name);
+    const parameter = '/phm/apps/' + id + '/' + name;
+    if (secret.parameter !== parameter) invalid('secret namespace');
+    if (secret.local !== undefined && typeof secret.local !== 'boolean') invalid('local secret flag');
+    return { name, parameter, local: secret.local === true };
+  }, 'secrets');
+  distinct([...required, ...secrets.map(s => s.name)], 'environment names');
+  const lifecycle = record(value.lifecycle, ['idleTimeoutMinutes', 'maxRuntimeMinutes', 'stopSeconds'], 'lifecycle');
+  const max = size(lifecycle.maxRuntimeMinutes, 1, 60, 'maxRuntimeMinutes');
+  const routing = record(value.routing, ['path', 'cookies'], 'routing');
+  const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes'], 'release');
+  if (release && runtime.mode !== 'docker') invalid('production runtime');
+  return {
+    version: 1, id, sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
+    environment: { required, secrets },
+    lifecycle: { maxRuntimeMinutes: max, idleTimeoutMinutes: size(lifecycle.idleTimeoutMinutes, 1, Math.min(max, 20), 'idleTimeoutMinutes'),
+      stopSeconds: size(lifecycle.stopSeconds, 1, 30, 'stopSeconds') },
+    routing: { path: match(routing.path, /^\/(?:app)?$/, 'routing.path'),
+      cookies: distinct(list(routing.cookies, 8, v => match(v, /^[A-Za-z0-9_.-]{1,80}$/, 'cookie name'), 'cookies'), 'cookie names') },
+    ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'archiveSha256'),
+      bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'archive bytes') } }),
+  };
+}
+
+export function catalogDirectory(): string {
+  const path = process.env.PHM_CATALOG_DIR ?? join(dataDirectory(), 'catalog');
+  return storageDirectory(path, 'PHM_CATALOG_DIR');
+}
+
+export async function privateFile(path: string, limit: number): Promise<Buffer> {
+  const info = await lstat(path);
+  if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0 || info.size > limit) {
+    throw new Error('Expected a bounded, owner-controlled regular file.');
+  }
+  return readFile(path);
+}
+
+export async function readContract(id: string) {
+  match(id, idPattern, 'application ID');
+  const path = join(catalogDirectory(), id + '.json');
+  let bytes;
+  try { bytes = await privateFile(path, 64 * 1024); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Application contract not found: ' + id);
+    throw error;
+  }
+  const contract = parseContract(bytes);
+  if (contract.id !== id) invalid('filename and ID');
+  return { contract, fingerprint: hash(bytes) };
+}
+
+export function parseContract(bytes: Buffer): Contract {
+  let value;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new Error('Invalid contract JSON.'); }
+  return validateContract(value);
+}
+
+export async function localContracts() {
+  const directory = catalogDirectory();
+  const files = await readdir(directory).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT' && !process.env.PHM_CATALOG_DIR) return [];
+    if (e.code === 'ENOENT') throw new Error('Catalog directory not found: ' + directory);
+    throw e;
+  });
+  return Promise.all(files.filter(name => name.endsWith('.json')).sort().map(name => readContract(name.slice(0, -5))));
+}
+
+export async function checkedEntry(contract: Contract) {
+  const driver = contract.runtime.driver;
+  if (!driver) throw new Error('The contract has no local entry point.');
+  const base = await realpath(dataDirectory());
+  const path = await realpath(join(base, driver.entry));
+  const member = relative(base, path);
+  if (member.startsWith('..' + sep) || isAbsolute(member)) invalid('entry within PHM_HOME');
+  if (hash(await privateFile(path, 4 * 1024 * 1024)) !== driver.sha256) throw new Error('Entry point digest differs from its contract.');
+  return path;
+}
+
+export async function approve(record: Awaited<ReturnType<typeof readContract>>) {
+  if (record.contract.runtime.driver) await checkedEntry(record.contract);
+  const directory = join(dataDirectory(), 'state', 'approvals');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(join(directory, record.fingerprint), '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+}
+
+export async function requireApproval(record: Awaited<ReturnType<typeof readContract>>) {
+  await privateFile(join(dataDirectory(), 'state', 'approvals', record.fingerprint), 0)
+    .catch(() => { throw new Error('Review the contract and run phm approve ' + record.contract.id + '.'); });
+}
+
+export async function approvedEntry(record: Awaited<ReturnType<typeof readContract>>) {
+  await requireApproval(record);
+  return checkedEntry(record.contract);
+}

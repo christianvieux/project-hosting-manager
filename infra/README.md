@@ -229,9 +229,9 @@ editing the item as a troubleshooting shortcut.
 
 ## Private configuration and future projects
 
-Follow the [local onboarding workflow](../README.md#onboard-a-local-project)
+Follow the [local onboarding workflow](../guides/development.md#register-an-application)
 for additional local projects. The
-[private configuration workflow](../README.md#onboard-an-application-with-private-configuration)
+[private configuration workflow](../guides/development.md#legacy-isolated-onboarding)
 is a separate local-only path. Its Parameter Store policies are rendered for
 operator profiles and have not been deployed. The AWS stack has one
 selected application and one shared instance lease. A multi-project stack needs an explicit
@@ -247,15 +247,12 @@ existing host. The [company website](https://phm-demo.christianvieuxdev.com/app)
 is public during an active lease. After verification PHM stopped EC2 and
 `/app` returned HTTP 503.
 
-| Application | Status | Deployment requirements |
-| --- | --- | --- |
-| Company website | Public and verified during an active lease | Pinned to `0af787fefad659ef3c26ba78394571f0e009c363` in [company-web-site-lab](https://github.com/christianvieux/company-web-site-lab). Uses `PORT` and `NODE_ENV`, with no database, secrets, or persistent volumes. The reviewed artifact is approved for this host. Review future releases separately. |
-| Recipe app | Blocked | Upstream reads `MONGODB_URI`, `DATABASE`, `PASSWORD`, `SESSION_SECRET`, and `PORT`. It needs verified replacement credentials, a scoped secret reader, and approved database egress. |
-| Famous Quotes | Blocked | The frontend reads `VITE_API_URL`. The API reads `MONGODB_URI`, `SESSION_SECRET`, `ALLOWED_ORIGINS`, and `PORT`. The pair needs replacement credentials, a production build, and compatible public routes. |
-| Chapterlist and File Sharing | Deployment not attempted | Legacy settings list Python and .NET runtimes. File Sharing also needs separately reviewed access to storage and a database. |
+See the [handoff](../tracking/handoff.md) and the
+[public release checklist](../guides/public-release-checklist.md) for current
+application readiness and prerequisites.
 
 The company build uses a reviewed npm lockfile under
-`packaging/company-website/`. It resolves the seven npm findings in the
+`workspace/packaging/company-website/`. It resolves the seven npm findings in the
 upstream lockfile and leaves the pinned repository and original
 `package.json` intact. PHM exports the approved files into its temporary
 build context, then applies the reviewed lockfile before running

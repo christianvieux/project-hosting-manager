@@ -1,3 +1,4 @@
+import { projectFixture } from './project-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,7 +12,7 @@ import { loadProjects, validateProjectConfig, type ProjectConfig } from '../src/
 import { createLocalRuntime } from '../src/local-runtime.ts';
 import { createParameterStore } from '../src/secrets.ts';
 
-const [existing] = await loadProjects();
+const existing = projectFixture;
 const parameter = '/phm/apps/onboarding-demo/DEMO_VALUE';
 const exampleValue = 'mock-only value; & \n next line';
 const app = {
@@ -34,31 +35,33 @@ const project = validateProjectConfig(app);
 
 test('validates local onboarding while preserving the existing registry shape', () => {
   assert.deepEqual(project, app);
-  assert.equal(existing.id, 'company-website');
+  assert.equal(existing.id, 'demo-website');
   assert.equal(existing.localApplication, undefined);
   assert.equal(existing.deployment.public, 'blocked');
 });
 
 test('loads the documented example and renders exact, separate Parameter Store grants', async (t) => {
   const root = new URL('../', import.meta.url);
-  const readme = await readFile(new URL('README.md', root), 'utf8');
+  const readme = await readFile(new URL('guides/development.md', root), 'utf8');
   const example = readme.match(/Illustrative[^]*?```json\n([^]*?)\n```/)?.[1];
   assert.ok(example);
   const workspace = await mkdtemp(join(tmpdir(), 'phm-application-policy-'));
-  t.after(() => rm(workspace, { force: true, recursive: true }));
-  await Promise.all(['src', 'infra/iam', 'projects'].map((name) => mkdir(join(workspace, name), { recursive: true })));
+  const registry = await mkdtemp(join(tmpdir(), 'phm-external-registry-'));
+  t.after(() => Promise.all([workspace, registry].map(path => rm(path, { force: true, recursive: true }))));
+  await Promise.all(['src', 'infra/iam'].map((name) => mkdir(join(workspace, name), { recursive: true })));
   await Promise.all([
     cp(new URL('src/config.ts', root), join(workspace, 'src/config.ts')),
+    cp(new URL('src/paths.ts', root), join(workspace, 'src/paths.ts')),
     cp(new URL('infra/iam/application-policy.mjs', root), join(workspace, 'infra/iam/application-policy.mjs')),
-    writeFile(join(workspace, 'projects/example-app.json'), example),
+    writeFile(join(registry, 'example-app.json'), example),
     writeFile(join(workspace, 'package.json'), '{"type":"module"}'),
   ]);
-  assert.equal((await loadProjects(join(workspace, 'projects')))[0].id, 'example-app');
+  assert.equal((await loadProjects(registry))[0].id, 'example-app');
   const run = promisify(execFile);
   for (const [mode, action] of [['read', 'ssm:GetParameter'], ['write', 'ssm:PutParameter']]) {
     const { stdout } = await run(process.execPath, [
       'infra/iam/application-policy.mjs', 'example-app', '123456789012', 'us-east-1', mode,
-    ], { cwd: workspace });
+    ], { cwd: workspace, env: { ...process.env, PHM_PROJECTS_DIR: registry } });
     assert.deepEqual(JSON.parse(stdout), {
       Version: '2012-10-17',
       Statement: [{

@@ -81,8 +81,8 @@ fails, stop the candidate service, restore the fixture listener, and verify
 fixture readiness. Test the company site's navigation and CSS under the
 public route before approving public deployment.
 
-The [company delivery renderer](../host/prepare-company-delivery.mjs)
-reproduces `phm-install-company-website` version 1 from the archive,
+The Company delivery renderer under
+`workspace/packaging/delivery/host/prepare-company-delivery.mjs` reproduces `phm-install-company-website` version 1 from the archive,
 pinned image ID, and existing host and bucket coordinates. It reads the
 source revision from the registry and calculates the archive SHA-256.
 Keep the original bootstrap object and the separate inline policy intact

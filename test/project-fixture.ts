@@ -1,11 +1,13 @@
-{
-  "id": "company-website",
+import type { ProjectConfig } from '../src/config.ts';
+
+export const projectFixture: ProjectConfig = {
+  "id": "demo-website",
   "services": [
     {
       "id": "web",
       "repository": {
-        "url": "https://github.com/christianvieux/company-web-site-lab",
-        "commit": "0af787fefad659ef3c26ba78394571f0e009c363"
+        "url": "https://example.invalid/owner/website",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       "runtime": "nodejs24",
       "startup": [
@@ -34,6 +36,6 @@
   },
   "deployment": {
     "public": "blocked",
-    "reason": "The reviewed local build remediates the npm advisories. Public deployment requires an approved in-place host update and verified public routing."
+    "reason": "Reviewed fixture with public deployment blocked."
   }
-}
+};
