@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { withApplicationOperation } from '../application-operation.ts';
 import { atomicFile, ConsoleError, message, workspacePath } from './files.ts';
 
 type Job = {
@@ -19,9 +20,10 @@ export async function createJobs() {
     throw error;
   }));
   const locks = new Set<string>();
+  const finishing = new Map<string, Job>();
   let pending: Promise<void> = Promise.resolve();
   const persist = () => {
-    const bytes = JSON.stringify(jobs, null, 2) + '\n';
+    const bytes = JSON.stringify(jobs.map(job => finishing.get(job.id) ?? job), null, 2) + '\n';
     const saved = pending.then(() => atomicFile(path, bytes));
     pending = saved.catch(() => {});
     return saved;
@@ -49,24 +51,31 @@ export async function createJobs() {
       let ready!: () => void;
       let failed!: (error: unknown) => void;
       const scheduled = new Promise<void>((resolve, reject) => { ready = resolve; failed = reject; });
-      void exclusive(keys, async () => {
+      const execute = async () => {
         jobs.unshift(job);
         const excess = jobs.filter(item => item.state !== 'running').slice(29);
         for (const item of excess) jobs.splice(jobs.indexOf(item), 1);
         try { await persist(); } catch (error) { jobs.splice(jobs.indexOf(job), 1); throw error; }
         ready();
+        const result = { ...job };
         try {
-          job.detail = await run();
-          job.state = 'succeeded';
+          result.detail = await run();
+          result.state = 'succeeded';
         } catch (error) {
-          job.detail = message(error);
-          job.state = 'failed';
+          result.detail = message(error);
+          result.state = 'failed';
         }
-        job.finishedAt = Date.now();
+        result.finishedAt = Date.now();
+        finishing.set(job.id, result);
         await persist().catch(() => {
-          job.detail += ' The Console could not save this result to disk.';
+          result.detail += ' The Console could not save this result to disk.';
         });
-      }).catch(failed);
+        return result;
+      };
+      void exclusive(keys, () => application ? withApplicationOperation(application, execute) : execute()).then(result => {
+        Object.assign(job, result);
+        finishing.delete(job.id);
+      }, failed);
       await scheduled;
       return job;
     },

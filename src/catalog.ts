@@ -184,6 +184,12 @@ export async function saveContract(bytes: Buffer, replace = false) {
     const staged = join(work, 'contract');
     const destination = join(directory, contract.id + '.json');
     await writeFile(staged, bytes, { mode: 0o600 });
+    const existing = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    // A fresh registration needs a fresh review even if older CLI revisions
+    // left an approval whose original contract bytes were never saved.
+    if (!existing) await revokeApproval(hash(bytes));
     if (replace) await rename(staged, destination);
     else await link(staged, destination);
   } finally { await rm(work, { recursive: true, force: true }); }
@@ -229,6 +235,22 @@ export async function approve(record: Awaited<ReturnType<typeof readContract>>) 
 export async function requireApproval(record: Awaited<ReturnType<typeof readContract>>) {
   await privateFile(join(dataDirectory(), 'state', 'approvals', record.fingerprint), 0)
     .catch(() => { throw new Error('Review the contract and run phm approve ' + record.contract.id + '.'); });
+}
+
+export async function revokeApproval(fingerprint: string) {
+  match(fingerprint, shaPattern, 'fingerprint');
+  let directory = dataDirectory();
+  for (const segment of ['state', 'approvals']) {
+    directory = join(directory, segment);
+    const info = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info) return;
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) {
+      throw new Error('Expected an owner-controlled approval directory without symbolic links.');
+    }
+  }
+  await rm(join(directory, fingerprint), { force: true });
 }
 
 export async function approvedEntry(record: Awaited<ReturnType<typeof readContract>>) {

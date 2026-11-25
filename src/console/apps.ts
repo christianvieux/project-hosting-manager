@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, rm } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
-import { approve, catalogDirectory, idPattern, privateFile, readContract, requireApproval, saveContract,
+import { approve, catalogDirectory, idPattern, parseContract, privateFile, readContract, requireApproval, revokeApproval, saveContract,
   shaPattern, validateContract, type Contract } from '../catalog.ts';
 import { loadProjects } from '../config.ts';
 import { dataDirectory, projectDirectory } from '../paths.ts';
@@ -90,6 +90,18 @@ export async function current(id: string, fingerprint?: unknown) {
 
 type RecordEntry = Awaited<ReturnType<typeof current>>;
 const historyPath = (id: string, fingerprint: string) => workspacePath('state/console/history/' + id + '/' + fingerprint + '.json');
+const contractPath = (id: string) => workspacePath(member(catalogDirectory()) + '/' + applicationId(id) + '.json');
+
+async function historyFiles(id: string) {
+  const items = await readdir(await workspacePath('state/console/history/' + id), { withFileTypes: true }).catch(missing) ?? [];
+  return items.filter(file => file.isFile() && /^[a-f0-9]{64}\.json$/.test(file.name)).map(file => file.name.slice(0, 64));
+}
+
+async function removalBlock(id: string) {
+  if ((await legacyApps()).some(app => app.id === id)) {
+    return 'This ID also exists in the compatibility registry. Removing it through Console or unregister is unsupported.';
+  }
+}
 
 async function approved(record: RecordEntry) {
   await workspacePath('state/approvals/' + record.fingerprint);
@@ -103,11 +115,34 @@ async function retain(record: RecordEntry) {
 
 export async function inspect(id: string) {
   const record = await current(id);
-  const history = await readdir(await workspacePath('state/console/history/' + id), { withFileTypes: true }).catch(missing) ?? [];
+  const history = await historyFiles(id);
   return { contract: record.contract, fingerprint: record.fingerprint, approved: await approved(record),
-    history: history.filter(file => file.isFile() && /^[a-f0-9]{64}\.json$/.test(file.name))
-      .map(file => file.name.slice(0, 64)).filter(hash => hash !== record.fingerprint).sort(),
+    history: history.filter(hash => hash !== record.fingerprint).sort(),
+    removalBlock: await removalBlock(id).catch(() => 'Inspect the compatibility registry before removing this application.'),
     localSettings: await settings(record.contract) };
+}
+
+export async function unregister(id: string, fingerprint: string | undefined, assertUnpublished: (id: string) => Promise<void>) {
+  const blocked = await removalBlock(id);
+  if (blocked) throw new ConsoleError(409, blocked);
+  const record = await current(id, fingerprint);
+  const previous = await Promise.all((await historyFiles(id)).map(async hash => {
+    const path = await historyPath(id, hash);
+    const bytes = await privateFile(path, 64 * 1024);
+    const contract = parseContract(bytes);
+    if (hash !== digest(bytes) || contract.id !== id) throw new ConsoleError(409, 'The saved contract history is inconsistent.');
+    return { hash, path, contract };
+  }));
+  const { assertRemovableRuntime } = await import('./runtime.ts');
+  await assertRemovableRuntime(record.contract, previous.map(item => item.contract));
+  await assertUnpublished(id);
+  const path = await contractPath(id);
+  await current(id, record.fingerprint);
+  // A partial failure only revokes approval. Keep the registration until
+  // every known approval and history file has been removed.
+  for (const hash of new Set([record.fingerprint, ...previous.map(item => item.hash)])) await revokeApproval(hash);
+  for (const item of previous) await rm(item.path, { force: true });
+  await rm(path);
 }
 
 export function draftContract(body: Record<string, unknown>) {

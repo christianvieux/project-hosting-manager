@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { OperationError } from '../src/command.ts';
+import { withApplicationOperation } from '../src/application-operation.ts';
 import type { Contract } from '../src/catalog.ts';
 import { dockerReadiness, ownedDockerStatus } from '../src/console/runtime.ts';
 import { createSessions } from '../src/console/auth.ts';
 import { validateSettings } from '../src/console/settings.ts';
+import { projectFixture } from './project-fixture.ts';
 
 test('Console sessions enforce login rate limits, idle and absolute expiry, and logout', async () => {
   let now = 1000;
@@ -65,8 +67,28 @@ test('Console authenticates admin requests, constrains file access, and keeps se
   const host = 'phm.localhost:' + port;
   const origin = 'http://' + host;
   const password = 'disposable test password';
+  const bin = join(home, 'bin');
+  const cloud = join(home, 'cloud.json');
+  await mkdir(bin);
+  await writeFile(cloud, '{}');
+  await writeFile(join(bin, 'aws'), `#!/usr/bin/env node
+const { readFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const state = JSON.parse(readFileSync(process.env.PHM_TEST_CLOUD, 'utf8'));
+let result;
+if (args[0] === 'sts' && args[1] === 'get-caller-identity') {
+  result = { Account: '123456789012', Arn: 'mock-role' };
+} else if (args[0] === 'dynamodb' && args[1] === 'get-item' && args.includes('--consistent-read')) {
+  const key = JSON.parse(args[args.indexOf('--key') + 1]).pk.S;
+  if (state.denied) { console.error('AccessDenied'); process.exit(1); }
+  result = state[key] ?? {};
+} else process.exit(2);
+console.log(JSON.stringify(result));
+`, { mode: 0o700 });
   const childEnv = { ...process.env, PHM_HOME: home, PHM_CONSOLE_PORT: String(port),
-    AWS_PROFILE: '', PHM_CATALOG_DIR: undefined, PHM_PROJECTS_DIR: undefined };
+    AWS_PROFILE: 'fixture-profile', PHM_LEASE_TABLE: 'fixture-lease',
+    PATH: bin + ':' + process.env.PATH, PHM_TEST_CLOUD: cloud,
+    PHM_CATALOG_DIR: undefined, PHM_PROJECTS_DIR: undefined };
   const run = (...args: string[]) => spawn(
     process.execPath, [new URL('../src/console/server.ts', import.meta.url).pathname, ...args], { env: childEnv });
   const setup = run('init');
@@ -152,9 +174,88 @@ test('Console authenticates admin requests, constrains file access, and keeps se
   for (const route of ['apps', 'apps/test-app', 'jobs', 'settings']) {
     assert.doesNotMatch(JSON.stringify((await api(route)).data), new RegExp(secret));
   }
+  const remove = { ...operation, operation: 'remove', confirmation: contract.id };
+  assert.equal((await api('operation', { ...remove, confirmation: 'wrong' })).status, 400);
+  assert.equal((await api('operation', remove, { 'x-phm-csrf': '' })).status, 403);
+
+  async function job(body: object) {
+    const accepted = await api('operation', body);
+    assert.equal(accepted.status, 202);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const current = (await api('jobs')).data.find((item: { id: string }) => item.id === accepted.data.id);
+      if (current.state !== 'running') return current;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('Operation did not finish');
+  }
+
+  const previousHome = process.env.PHM_HOME;
+  process.env.PHM_HOME = home;
+  try {
+    await withApplicationOperation(contract.id, async () => {
+      const blocked = await api('operation', remove);
+      assert.equal(blocked.status, 409);
+      assert.match(blocked.data.error, /already in progress/);
+    });
+  } finally {
+    if (previousHome === undefined) delete process.env.PHM_HOME;
+    else process.env.PHM_HOME = previousHome;
+  }
+
+  const startup = join(home, 'state', contract.id, 'start');
+  await mkdir(startup, { recursive: true });
+  assert.match((await job(remove)).detail, /Stop the local application/);
+  await rm(startup, { recursive: true });
+  assert.match((await job({ ...remove, fingerprint: 'stale' })).detail, /contract changed/);
+  await writeFile(cloud, JSON.stringify({ denied: true }));
+  assert.match((await job(remove)).detail, /lacks permission/);
+  const release = { archiveSha256: '1'.repeat(64), contractSha256: '2'.repeat(64), cookies: [],
+    idleTimeoutMinutes: 1, maxRuntimeMinutes: 2 };
+  await writeFile(cloud, JSON.stringify({ catalog: { Item: { catalog: { S: JSON.stringify({ [contract.id]: release }) } } } }));
+  assert.match((await job(remove)).detail, /Unpublish this application/);
+  const lease = { phase: 'active', day: Math.floor(Date.now() / 86_400_000), starts: 1,
+    release: { ...release, project: contract.id } };
+  await writeFile(cloud, JSON.stringify({ host: { Item: { lease: { S: JSON.stringify(lease) } } } }));
+  assert.match((await job(remove)).detail, /wait for its lease to clear/);
+  await writeFile(cloud, '{}');
+
+  await mkdir(join(home, 'catalog', 'legacy'));
+  await writeFile(join(home, 'catalog', 'legacy', projectFixture.id + '.json'), JSON.stringify(projectFixture));
+  assert.match((await job({ ...remove, id: projectFixture.id, confirmation: projectFixture.id })).detail, /compatibility registry/);
+  const company = { ...contract, id: 'company-website', environment: { required: [], secrets: [] } };
+  assert.equal((await api('apps', { contract: company })).status, 200);
+  const companyRecord = (await api('apps/company-website')).data;
+  const companyRemoval = { operation: 'remove', id: company.id, confirmation: company.id, fingerprint: companyRecord.fingerprint };
+  const { release: _managedRelease, ...legacyLease } = lease;
+  await writeFile(cloud, JSON.stringify({ host: { Item: { lease: { S: JSON.stringify(legacyLease) } } } }));
+  assert.match((await job(companyRemoval)).detail, /wait for its lease to clear/);
+  await writeFile(cloud, '{}');
+  assert.equal((await job(companyRemoval)).state, 'succeeded');
+
+  assert.equal((await job({ ...remove, operation: 'approve' })).state, 'succeeded');
+  assert.equal((await api('apps', { contract: { ...contract, lifecycle: { ...contract.lifecycle, stopSeconds: 3 } }, fingerprint })).status, 200);
+  const replaced = (await api('apps/test-app')).data.fingerprint;
+  assert.equal((await job({ ...remove, operation: 'approve', fingerprint: replaced })).state, 'succeeded');
+  assert.equal((await job({ ...remove, fingerprint: replaced })).state, 'succeeded');
+  assert.equal((await api('apps/test-app')).status, 404);
+  assert.deepEqual((await api('apps')).data.apps, []);
+  for (const hash of [fingerprint, replaced]) {
+    await assert.rejects(lstat(join(home, 'state', 'approvals', hash)), { code: 'ENOENT' });
+    await assert.rejects(lstat(join(home, 'state', 'console', 'history', contract.id, hash + '.json')), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(join(home, path), 'utf8'), 'export {};\n');
+  assert.equal(await readFile(secretPath, 'utf8'), secret);
+  assert.equal((await api('apps', { contract })).status, 200);
+  assert.equal((await api('apps/test-app')).data.approved, false);
+  const cli = (confirmation: string) => spawn(process.execPath,
+    [new URL('../src/cli.ts', import.meta.url).pathname, 'unregister', 'test-app', '--confirm', confirmation], { env: childEnv });
+  assert.equal((await once(cli('wrong'), 'exit'))[0], 1);
+  assert.equal((await once(cli('test-app'), 'exit'))[0], 0);
+  assert.equal((await api('apps/test-app')).status, 404);
+
   assert.equal((await api('settings', { profile: 'fake-profile', launcher: 'https://demo.example.com/' })).status, 200);
   const settings = (await api('settings')).data;
-  assert.equal(settings.active.profile, '');
+  assert.equal(settings.active.profile, 'fixture-profile');
   assert.equal(settings.saved.profile, 'fake-profile');
   assert.equal(settings.saved.launcher, 'https://demo.example.com');
   assert.equal((await api('logout', {})).status, 200);
