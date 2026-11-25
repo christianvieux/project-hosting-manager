@@ -1,4 +1,5 @@
-import { approve, localContracts, readContract, registerContract, requireApproval } from './catalog.ts';
+import { approve, localContracts, parseContract, privateFile, readContract, requireApproval, saveContract } from './catalog.ts';
+import { withApplicationOperation } from './application-operation.ts';
 import { cacheArtifact, readS3Contract } from './artifacts.ts';
 import { portable } from './portable.ts';
 import { loadProjects, type ProjectConfig } from './config.ts';
@@ -33,14 +34,32 @@ export async function runSupervised(project: ProjectConfig, runtime: ReturnType<
 }
 
 async function main([command, id, ...extra]: string[]): Promise<void> {
+  if (command === 'register' && id && (!extra.length || extra.length === 1 && extra[0] === '--replace')) {
+    const bytes = await privateFile(id, 64 * 1024);
+    const contract = parseContract(bytes);
+    console.log('Registered ' + await withApplicationOperation(contract.id, () => saveContract(bytes, extra.length === 1)));
+    return;
+  }
+  const locked = ['activate', 'approve', 'artifact', 'build', 'cleanup', 'doctor', 'publish', 'secret-put',
+    'start', 'stop', 'unpublish', 'unregister'];
+  const run = () => execute(command, id, extra);
+  if (id && locked.includes(command)) await withApplicationOperation(id, run);
+  else await run();
+}
+
+async function productionClient() {
+  const { launcherOrigin, production } = await import('./production.ts');
+  const launcher = process.env.PHM_LAUNCHER_URL ? launcherOrigin(process.env.PHM_LAUNCHER_URL) : '';
+  return production({
+    launcher, profile: process.env.AWS_PROFILE ?? '', table: process.env.PHM_LEASE_TABLE ?? '',
+    instance: process.env.PHM_INSTANCE_ID ?? '', projectDomain: process.env.PHM_PROJECT_DOMAIN ?? '',
+  }, launcher);
+}
+
+async function execute(command: string, id: string | undefined, extra: string[]) {
   if ((command === 'activate' && id || ['production-status', 'production-stop'].includes(command) && !id)
       && !extra.length) {
-    const { launcherOrigin, production } = await import('./production.ts');
-    const launcher = process.env.PHM_LAUNCHER_URL ? launcherOrigin(process.env.PHM_LAUNCHER_URL) : '';
-    const aws = production({
-      launcher, profile: process.env.AWS_PROFILE ?? '', table: process.env.PHM_LEASE_TABLE ?? '',
-      instance: process.env.PHM_INSTANCE_ID ?? '', projectDomain: process.env.PHM_PROJECT_DOMAIN ?? '',
-    }, launcher);
+    const aws = await productionClient();
     if (command === 'production-status') console.log(JSON.stringify(await aws.status(), null, 2));
     else console.log(await aws.control(command === 'activate' ? 'start' : 'stop', id));
     return;
@@ -54,8 +73,13 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     console.log(`Stored SecureString for ${id}/${secret.name}.`);
     return;
   }
-  if (command === 'register' && id && (!extra.length || (extra.length === 1 && extra[0] === '--replace'))) {
-    console.log('Registered ' + await registerContract(id, extra.length === 1));
+  if (command === 'unregister' && id) {
+    if (extra.length !== 2 || extra[0] !== '--confirm' || extra[1] !== id) {
+      throw new Error('Use phm unregister ' + id + ' --confirm ' + id + ' to remove its registration, approval, and saved contract history.');
+    }
+    const { unregister } = await import('./console/apps.ts');
+    await unregister(id, undefined, (await productionClient()).assertUnpublished);
+    console.log('Removed ' + id + ' from the local registry. Application files, settings, secrets, data, and AWS resources were retained.');
     return;
   }
   if (id && ((command === 'publish' && (extra.length === 1 || (extra.length === 2 && extra[1] === '--public'))) || (command === 'unpublish' && !extra.length))) {
@@ -109,7 +133,7 @@ async function main([command, id, ...extra]: string[]): Promise<void> {
     }
   }
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm publish <id> <archive> [--public] | phm unpublish <id> | phm activate <id> | phm production-status | phm production-stop | phm secret-put <id> <name> [--replace] | phm s3-contract <sha256>');
+    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm unregister <id> --confirm <id> | phm publish <id> <archive> [--public] | phm unpublish <id> | phm activate <id> | phm production-status | phm production-stop | phm secret-put <id> <name> [--replace] | phm s3-contract <sha256>');
   }
   const projects = await loadProjects().catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' && !process.env.PHM_PROJECTS_DIR) return [];

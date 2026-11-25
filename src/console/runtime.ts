@@ -80,6 +80,31 @@ async function compatibilityStartupLock(contract: Contract) {
   });
 }
 
+export async function assertRemovableRuntime(contract: Contract, previous: Contract[]) {
+  const id = contract.id;
+  await workspacePath('state/' + id + '/start');
+  if (await nativeProcessState(contract) !== 'stopped') {
+    throw new ConsoleError(409, 'Stop the local application and wait for it to finish before removal.');
+  }
+  const dockerContracts = [contract, ...previous].filter(item => item.runtime.mode === 'docker');
+  if (dockerContracts.some(item => item.runtime.driver && item.runtime.driver.entry !== 'packaging/local.mjs')) {
+    throw new ConsoleError(409, 'Removal is unsupported for a custom Docker driver because PHM cannot verify all of its workloads.');
+  }
+  if (!dockerContracts.length) return;
+  for (const item of dockerContracts) {
+    if (item.runtime.driver && await compatibilityStartupLock(item) !== false) {
+      throw new ConsoleError(409, 'The compatibility driver is starting or its startup lock could not be checked.');
+    }
+  }
+  const docker = await connectLocalDocker();
+  for (const label of ['io.phm.contract=', 'org.phm.local=', 'io.phm.project=']) {
+    const states = (await docker(['ps', '-a', '--filter', 'label=' + label + id, '--format', '{{.State}}'])).trim();
+    if (states && !states.split(/\r?\n/).every(state => state === 'exited')) {
+      throw new ConsoleError(409, 'Stop all local application containers before removing the registration.');
+    }
+  }
+}
+
 export async function ownedDockerStatus(contract: Contract, docker: DockerCommand, compatibility = Boolean(contract.runtime.driver)) {
   const name = (compatibility ? 'phm-local-' : 'phm-contract-') + contract.id;
   const label = (compatibility ? 'org.phm.local=' : 'io.phm.contract=') + contract.id;

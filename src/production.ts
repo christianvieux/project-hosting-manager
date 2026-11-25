@@ -121,23 +121,37 @@ export function production(settings: ProductionSettings, trustedLauncher: string
     return catalogEntries();
   }
 
+  async function assertUnpublished(id: string) {
+    const catalog = await catalogAccess();
+    if (catalog.some(entry => entry.id === id)) {
+      throw new OperationError(409, 'Unpublish this application in AWS before removing its local registration.');
+    }
+    const { item } = await readRuntimeRow('host', invoke);
+    if (viewLease(item?.lease.S, Date.now()).project === id) {
+      throw new OperationError(409, 'Stop the production session and wait for its lease to clear before removal.');
+    }
+  }
+
   async function status() {
     const checkedAt = Date.now();
+    const unavailable = (message: string) => ({ unavailable: message });
+    if (!settings.profile) return { checkedAt,
+      connection: unavailable('Select an AWS CLI profile in Settings and restart the Console.'), configured: false };
     const connection = await read(identity);
     if (!connection.value) return { checkedAt, connection, configured: false };
-    const unavailable = (label: string) => ({ error: 'Set the ' + label + ' in Settings and restart the Console.' });
+    const setting = (label: string) => unavailable('Set the ' + label + ' in Settings and restart the Console.');
     const [catalog, lease, host, controlAccess] = await Promise.all([
-      settings.table ? read(catalogEntries) : unavailable('lease table'),
+      settings.table ? read(catalogEntries) : setting('lease table'),
       settings.table ? read(async () => {
         const { item } = await readRuntimeRow('host', invoke);
         return viewLease(item?.lease.S, Date.now());
-      }) : unavailable('lease table'),
+      }) : setting('lease table'),
       settings.instance ? read(async () => {
         const value = await invoke(['ec2', 'describe-instances', '--instance-ids', settings.instance]);
         const state = value?.Reservations?.[0]?.Instances?.[0]?.State?.Name;
         if (!['pending', 'running', 'shutting-down', 'terminated', 'stopping', 'stopped'].includes(state)) throw new Error();
         return state as string;
-      }) : unavailable('EC2 instance ID'),
+      }) : setting('EC2 instance ID'),
       read(async () => { await activationToken(); return true; }),
     ]);
     return { checkedAt, connection, catalog, lease, host, configured: Boolean(controlAccess.value),
@@ -166,5 +180,5 @@ export function production(settings: ProductionSettings, trustedLauncher: string
     if (response.status === 404) throw new OperationError(404, 'The launcher could not find this published application.');
     throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.');
   }
-  return { status, identity, catalogAccess, control };
+  return { status, identity, catalogAccess, assertUnpublished, control };
 }

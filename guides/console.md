@@ -73,6 +73,22 @@ interrupted publication or activation. CLI operations can also change the
 workspace. Reopen the application's saved contract if the Console reports a
 fingerprint conflict.
 
+### Remove a local application
+
+Open **Local → Applications**, select a version 1 contract, and choose
+**Remove application**. Type the application ID to confirm. PHM requires a
+stopped local runtime, a readable production catalog and lease, and no
+published release or active production lease for that ID. Unpublish through
+**AWS → Applications** and wait for any session to finish before retrying.
+
+Removal deletes the registration, its approval, and the saved Console
+contract history and associated approvals. It retains source, images,
+archives, local settings, logs, secrets, persistent data, and AWS resources.
+You can register the same ID again. The new registration needs fresh approval.
+Archive a same-ID local compatibility manifest before removing its version 1
+contract. The compatibility registry itself and custom Docker drivers whose
+workloads PHM cannot verify are outside this workflow.
+
 ## Connect to an installed AWS stack
 
 Use the authorized AWS CLI profile for the deployed account. **AWS → Settings**

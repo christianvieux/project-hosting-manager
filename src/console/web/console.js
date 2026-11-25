@@ -6,17 +6,18 @@ const noticeBox = $('#notice');
 let csrf = '';
 let draft = { value: blankContract() };
 let selected = null;
-let inventory;
-let health;
-let production;
+const registry = {};
+const runtimeStatus = {};
+const productionStatus = {};
+const activityStatus = {};
 let jobs = [];
 let archive = '';
 let visitorAccess = false;
 let viewVersion = 0;
 let activity = 0;
-let localRequest;
-let productionRequest;
-let jobRequest;
+let selectionRequest;
+let selectionError;
+const submitting = new Map();
 const runtimeFailuresSeen = new Set();
 
 const time = stamp => typeof stamp === 'number' ? new Date(stamp).toLocaleString() : 'Unavailable';
@@ -35,6 +36,17 @@ function external(url, label = url) {
 }
 const panel = (title, ...children) => el('section', { class: 'panel stack' }, title && el('h2', {}, title), children);
 const paragraph = (text, className = 'muted') => el('p', { class: className }, text);
+const loading = text => el('span', { class: 'loading', role: 'status' }, text);
+const resourceValue = (resource, value, label = 'Checking…') => value ??
+  (resource.error ? 'Error' : resource.value === undefined ? loading(label) : 'Unavailable');
+function feedback(resource, label) {
+  if (resource.request && resource.value !== undefined) return loading('Refreshing ' + label + '…');
+  if (resource.error) return paragraph(resource.error, 'error-text');
+}
+const refresh = (label, resource, run) => button(label, run, undefined, Boolean(resource.request));
+const selectionProgress = () => el('div', { 'data-selection': '' },
+  selectionRequest ? loading('Loading application…')
+    : selectionError && paragraph(selectionError.message, 'error-text'));
 const actions = (...children) => el('div', { class: 'actions' }, children);
 const metrics = (...children) => el('div', { class: 'metrics' }, children);
 const list = pairs => el('dl', {}, pairs.flatMap(([term, value]) => [el('dt', {}, term), el('dd', {}, value ?? 'Unavailable')]));
@@ -56,7 +68,12 @@ function showLogin(message = '') {
   csrf = '';
   selected = null;
   draft = { value: blankContract() };
-  inventory = health = production = undefined;
+  for (const resource of [registry, runtimeStatus, productionStatus, activityStatus]) {
+    resource.value = resource.error = resource.request = undefined;
+  }
+  selectionRequest = undefined;
+  selectionError = undefined;
+  submitting.clear();
   jobs = [];
   runtimeFailuresSeen.clear();
   archive = '';
@@ -72,6 +89,7 @@ function showLogin(message = '') {
 }
 
 async function api(path, body) {
+  const session = csrf;
   const response = await fetch('/api/' + path, {
     method: body === undefined ? 'GET' : 'POST',
     cache: 'no-store',
@@ -80,10 +98,30 @@ async function api(path, body) {
   }).catch(() => { throw new Error('Console connection lost. Refresh status after restarting it.'); });
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && path !== 'login') showLogin(csrf ? result.error : '');
+    if (response.status === 401 && path !== 'login' && session === csrf) showLogin(csrf ? result.error : '');
     throw Object.assign(new Error(result.error), { field: result.field });
   }
   return result;
+}
+
+function load(resource, path, update, received) {
+  if (!csrf || resource.request) return resource.request;
+  const session = csrf;
+  const request = api(path).then(value => {
+    if (session !== csrf) return;
+    resource.value = value;
+    received?.(value);
+  }).catch(error => {
+    if (session === csrf) resource.error = error.message;
+  }).finally(() => {
+    if (resource.request !== request) return;
+    resource.request = undefined;
+    update();
+  });
+  resource.error = undefined;
+  resource.request = request;
+  update();
+  return request;
 }
 
 function showShell(session) {
@@ -91,6 +129,7 @@ function showShell(session) {
   $('#login').hidden = true;
   $('#shell').hidden = false;
   render();
+  void pollJobs();
 }
 
 $('#login-form').addEventListener('submit', async event => {
@@ -144,27 +183,48 @@ const jobScope = job => awsOperations.includes(job.operation) ? 'aws' : 'local';
 const activityLink = (job, label = 'View operation in Activity') => nav(label, 'activity', '', jobScope(job), job.id);
 const jobTitle = job => job.operation.replaceAll('-', ' ') + (job.application ? ' / ' + job.application : '');
 const readyUrl = job => job.state === 'succeeded' && /^ready at (http:\/\/127\.0\.0\.1:\d+\/(?:app)?)$/i.exec(job.detail ?? '')?.[1];
+const appBusy = id => [...submitting.values()].some(action => action.id === id)
+  || jobs.some(job => job.application === id && job.state === 'running');
+const awsBusy = () => Boolean(productionStatus.request)
+  || [...submitting.values()].some(action => action.environment === 'aws' || action.operation === 'remove')
+  || jobs.some(job => job.state === 'running' && (jobScope(job) === 'aws' || job.operation === 'remove'));
 
 async function runOperation(operation, options = {}, prompt = null) {
   const environment = jobScope({ operation });
+  const key = options.id ?? operation;
+  const session = csrf;
+  const touchesProduction = environment === 'aws' || operation === 'remove';
+  const blocked = () => (options.id && appBusy(options.id)) || (touchesProduction && awsBusy());
+  if (dialog.open || blocked()) return;
+  const submission = { id: options.id, environment, operation };
   try {
     if (prompt) {
       const accepted = await confirmation(...prompt);
       if (!accepted) return;
       options = { ...options, confirmation: accepted };
     }
+    if (session !== csrf || blocked()) return;
+    submitting.set(key, submission);
+    updateRuntime();
+    if (environment === 'aws') updateProduction();
     const job = await api('operation', { operation, ...options });
+    if (session !== csrf) return;
     if (job.id) {
       jobs = [{ ...job, state: 'running' }, ...jobs.filter(item => item.id !== job.id)];
       notify('Operation queued.', false, [activityLink(job)]);
       updateActivity();
       updateRuntime();
-      if (environment === 'aws' && scope() === 'aws') render();
       void pollJobs();
     }
     return job;
   } catch (error) {
-    notify(error.message, true, [nav('Open Activity', 'activity', '', environment)]);
+    if (session === csrf) notify(error.message, true, [nav('Open Activity', 'activity', '', environment)]);
+  } finally {
+    if (session === csrf && submitting.get(key) === submission) {
+      submitting.delete(key);
+      updateRuntime();
+      if (environment === 'aws') updateProduction();
+    }
   }
 }
 
@@ -176,6 +236,8 @@ function jobDetail(job) {
   return url ? el('span', {}, 'Ready at ', external(url)) : job.detail ?? 'In progress';
 }
 function jobRows(entries) {
+  if (!activityStatus.value && !entries.length) return activityStatus.error ? paragraph(activityStatus.error, 'error-text')
+    : loading('Loading recent operations…');
   return entries.length ? table(['Operation', 'Result', 'Started', 'Details'], entries.map(job => [
     activityLink(job, jobTitle(job)),
     pill(job.state, job.state === 'succeeded' ? 'good' : ['failed', 'interrupted'].includes(job.state) ? 'bad' : ''),
@@ -188,46 +250,47 @@ function updateActivity() {
   for (const node of page.querySelectorAll('[data-activity]')) {
     const shown = node.dataset.activity === 'failures'
       ? entries.filter(job => ['failed', 'interrupted'].includes(job.state)).slice(0, 5) : entries;
-    node.replaceChildren(jobRows(shown));
+    node.replaceChildren(...[jobRows(shown), activityStatus.value && activityStatus.error && feedback(activityStatus, 'activity')].filter(Boolean));
   }
   const detail = page.querySelector('[data-operation]');
   if (detail) {
     const job = entries.find(entry => entry.id === detail.dataset.operation);
     detail.replaceChildren(job ? panel(jobTitle(job), list([
       ['Result', job.state], ['Started', time(job.startedAt)], ['Details', jobDetail(job)],
-    ])) : paragraph('The operation is unavailable or has left the recent activity list.'));
+    ])) : activityStatus.value ? paragraph('The operation is unavailable or has left the recent activity list.')
+      : activityStatus.error ? paragraph(activityStatus.error, 'error-text') : loading('Loading operation…'));
   }
 }
 
 function pollJobs() {
-  if (!csrf || jobRequest) return jobRequest;
-  const session = csrf;
-  jobRequest = (async () => {
-    const fresh = await api('jobs');
-    if (session !== csrf) return;
-    const finished = fresh.find(job => job.state !== 'running' && jobs.some(previous => previous.id === job.id && previous.state === 'running'));
-    jobs = fresh;
-    updateActivity();
-    if (!finished) { updateRuntime(); return; }
-    if (jobScope(finished) === scope()) {
-      const url = readyUrl(finished);
-      notify(url ? 'Application is ready.' : finished.detail ?? finished.state, finished.state !== 'succeeded',
-        [activityLink(finished), ...(url ? [external(url, 'Open application')] : [])]);
+  const before = jobs;
+  return load(activityStatus, 'jobs', () => { updateActivity(); updateRuntime(); }, fresh => {
+    const finished = fresh.filter(job => job.state !== 'running' && jobs.some(previous => previous.id === job.id && previous.state === 'running'));
+    const next = [...jobs.filter(job => !before.includes(job) && !fresh.some(item => item.id === job.id)), ...fresh];
+    const relevant = entries => entries.filter(job => job.state === 'running');
+    const changed = JSON.stringify(relevant(jobs)) !== JSON.stringify(relevant(next));
+    jobs = next;
+    if (changed) updateProduction();
+    for (const job of finished) {
+      if (jobScope(job) === scope()) {
+        const url = readyUrl(job);
+        notify(url ? 'Application is ready.' : job.detail ?? job.state, job.state !== 'succeeded',
+          [activityLink(job), ...(url ? [external(url, 'Open application')] : [])]);
+      }
+      if (jobScope(job) === 'aws') void refreshProduction();
+      if (lifecycleOperations.includes(job.operation)) void refreshRuntime();
+      if (job.state !== 'succeeded' || !['approve', 'restore', 'remove'].includes(job.operation)) continue;
+      if (job.operation === 'remove') {
+        if (selected?.contract.id === job.application) selected = null;
+        if (draft.registeredId === job.application) draft = { value: blankContract() };
+        if (scope() === 'local' && route() === 'applications' && routeItem() === job.application) navigate('applications');
+        void refreshRuntime();
+      } else if (selected?.contract.id === job.application && ['applications', 'deployment'].includes(route())) {
+        void openRecord(job.application, route(), scope());
+      }
+      void refreshRegistry();
     }
-    if (lifecycleOperations.includes(finished.operation)) void refreshRuntime();
-    if (jobScope(finished) === 'aws') {
-      if (scope() === 'aws' && ['overview', 'applications', 'deployment', 'diagnostics'].includes(route())) void refreshProduction();
-      else production = undefined;
-    }
-    if (['approve', 'restore'].includes(finished.operation) && finished.state === 'succeeded') {
-      inventory = await api('apps');
-      if (selected?.contract.id === finished.application) selected = await api('apps/' + finished.application);
-      if (['deployment', 'applications'].includes(route())) render();
-    }
-  })().catch(error => {
-    if (csrf && route() === 'activity') notify(error.message, true);
-  }).finally(() => { jobRequest = undefined; });
-  return jobRequest;
+  });
 }
 setInterval(() => { if (!document.hidden) void pollJobs(); }, 1800);
 setInterval(() => { if (!document.hidden && scope() === 'local' && ['overview', 'applications'].includes(route())) void refreshRuntime(); }, 5000);
@@ -239,58 +302,63 @@ document.addEventListener('click', () => {
   }
 });
 
-function indicator(value, empty) {
-  return value?.value ?? (value?.error ? 'Unavailable' : empty);
+function productionValue(value, label) {
+  return resourceValue(productionStatus, value, label);
 }
 
 function productionPanel() {
+  const production = productionStatus.value;
+  const lease = production?.lease?.value;
   return panel('Production environment',
     production ? list([
-      ['AWS connection', indicator(production.connection)],
-      ['Host availability', indicator(production.host, 'Unavailable')],
-      ['Lease phase', production.lease?.value?.phase ?? 'Unavailable'],
-      ['Activation allowance', production.lease?.value ? production.lease.value.remaining + ' remaining today (UTC)' : 'Unavailable'],
-      ['Current application', production.lease?.value?.project ?? (production.lease?.value ? 'No active application' : 'Unavailable')],
-      ['Readiness', production.lease?.value ? (production.lease.value.phase === 'idle' ? 'Host idle' : production.lease.value.ready ? 'Ready' : 'Not ready') : 'Unavailable'],
-      ['Session started', production.lease?.value?.startedAt ? time(production.lease.value.startedAt) : '—'],
-      ['Next shutdown deadline', production.lease?.value?.deadline ? time(production.lease.value.deadline) : '—'],
-      ['Recent startup failure', production.lease?.value?.failure ?? (production.lease?.value ? 'None recorded' : 'Unavailable')],
+      ['AWS connection', production.connection.value ?? (production.connection.error ? 'Error' : 'Unconfigured')],
+      ['Host availability', productionValue(production.host?.value)],
+      ['Lease phase', productionValue(lease?.phase)],
+      ['Activation allowance', lease ? lease.remaining + ' remaining today (UTC)' : 'Unavailable'],
+      ['Current application', lease ? lease.project ?? 'No active application' : 'Unavailable'],
+      ['Readiness', lease ? (lease.phase === 'idle' ? 'Host idle' : lease.ready ? 'Ready' : 'Not ready') : 'Unavailable'],
+      ['Session started', lease?.startedAt ? time(lease.startedAt) : '—'],
+      ['Next shutdown deadline', lease?.deadline ? time(lease.deadline) : '—'],
+      ['Recent startup failure', lease ? lease.failure ?? 'None recorded' : 'Unavailable'],
       ['Last checked', time(production.checkedAt)],
-    ]) : paragraph('Check production to read the configured AWS account, catalog, host, and lease.'),
-    production && ['connection', 'catalog', 'lease', 'host'].map(key =>
-      production[key]?.error && paragraph(key[0].toUpperCase() + key.slice(1) + ' · ' + production[key].error,
-        key === 'connection' ? 'error-text' : 'muted')),
-    actions(button('Check production', refreshProduction), nav('AWS settings', 'settings'),
+    ]) : !productionStatus.error && loading('Checking the AWS connection and production resources…'),
+    feedback(productionStatus, 'production status'),
+    production && ['connection', 'catalog', 'lease', 'host'].map(key => {
+      const result = production[key];
+      const issue = result?.error ?? result?.unavailable;
+      return issue && paragraph(key[0].toUpperCase() + key.slice(1) + ' · ' + issue, result.error ? 'error-text' : 'muted');
+    }),
+    actions(productionRefresh(), nav('AWS settings', 'settings'),
       route() !== 'diagnostics' && nav('AWS troubleshooting', 'diagnostics'), production?.launcher && external(production.launcher, 'Open production launcher')));
 }
 
-function refreshProduction(event) {
-  if (!csrf || productionRequest) return productionRequest;
-  const trigger = event?.currentTarget;
-  const session = csrf;
-  if (trigger) { trigger.disabled = true; trigger.textContent = 'Checking…'; }
-  productionRequest = api('production').then(value => {
-    if (session !== csrf) return;
-    production = value;
-    if (scope() === 'aws' && ['overview', 'applications', 'diagnostics', 'deployment'].includes(route())) render();
-  }).catch(error => {
-    if (session !== csrf) return;
-    production = { connection: { error: error.message } };
-    if (scope() === 'aws' && ['overview', 'applications', 'diagnostics', 'deployment'].includes(route())) render();
-  }).finally(() => {
-    productionRequest = undefined;
-    if (trigger?.isConnected) { trigger.disabled = false; trigger.textContent = 'Check production'; }
-  });
-  return productionRequest;
+const productionViews = ['overview', 'applications', 'diagnostics', 'deployment'];
+const productionRefresh = () => refresh('Check production', productionStatus, refreshProduction);
+function updateProduction() {
+  if (scope() !== 'aws') { updateRuntime(); return; }
+  if (!productionViews.includes(route())) return;
+  if (route() === 'deployment') {
+    page.querySelector('[data-publication]')?.replaceChildren(...publicationControls());
+    page.querySelector('[data-aws-check]')?.replaceChildren(productionRefresh(), feedback(productionStatus, 'production status') ?? '');
+    for (const fieldset of page.querySelectorAll('[data-aws-secret]')) {
+      fieldset.disabled = awsBusy() || Boolean(productionStatus.error) || !productionStatus.value?.connection?.value;
+    }
+  } else render();
+}
+
+function refreshProduction() {
+  return load(productionStatus, 'production', updateProduction);
 }
 
 const labels = { stopped: 'Stopped', starting: 'Starting', ready: 'Ready', stopping: 'Stopping',
-  unhealthy: 'Unhealthy', failed: 'Failed', unknown: 'Unavailable', checking: 'Checking…' };
+  unhealthy: 'Unhealthy', failed: 'Failed', unknown: 'Unavailable', checking: 'Checking…', error: 'Error' };
 const readRuntime = (id, registry = 'contract') => {
-  const checked = health?.checks.find(item => item.id === id && item.registry === registry)
-    ?? { state: health ? 'unknown' : 'checking', detail: health?.error ?? (health ? 'No runtime status was returned.' : 'Checking runtime status…') };
+  const checked = runtimeStatus.value?.checks.find(item => item.id === id && item.registry === registry)
+    ?? { state: runtimeStatus.error ? 'error' : runtimeStatus.value ? 'unknown' : 'checking',
+      detail: runtimeStatus.error ?? (runtimeStatus.value ? 'No runtime status was returned.' : 'Checking runtime status…') };
   if (registry !== 'contract') return checked;
-  const latest = jobs.find(job => job.application === id && lifecycleOperations.includes(job.operation));
+  const latest = jobs.find(job => job.application === id && (job.operation === 'remove' || lifecycleOperations.includes(job.operation)));
+  if (latest?.operation === 'remove') return checked;
   if (latest?.state === 'running') {
     return { state: latest.operation === 'stop' || latest.operation === 'restart' && checked.state === 'ready' ? 'stopping' : 'starting',
       detail: 'The Console is ' + ({ stop: 'stopping', start: 'starting', restart: 'restarting' })[latest.operation] + ' this application.', job: latest };
@@ -303,64 +371,67 @@ const readRuntime = (id, registry = 'contract') => {
   return checked;
 };
 
-const statePill = runtime => pill(labels[runtime.state], runtime.state === 'ready' ? 'good'
-  : ['failed', 'unhealthy'].includes(runtime.state) ? 'bad' : '');
+const statePill = runtime => runtime.state === 'checking' ? loading(labels.checking) : pill(labels[runtime.state], runtime.state === 'ready' ? 'good'
+  : ['failed', 'unhealthy', 'error'].includes(runtime.state) ? 'bad' : '');
 const runtimeCell = (id, part, registry = 'contract') =>
   el(part === 'actions' ? 'div' : 'span', { 'data-runtime': id, 'data-part': part, 'data-registry': registry });
-const refreshButton = () => button('Refresh local status', async event => {
-  const trigger = event.currentTarget;
-  trigger.disabled = true;
-  try { await refreshRuntime(); } finally { trigger.disabled = false; }
-});
+const refreshButton = () => el('span', { 'data-refresh-runtime': '' },
+  refresh('Refresh local status', runtimeStatus, refreshRuntime));
 function updateRuntime() {
   if (scope() !== 'local') return;
+  for (const node of page.querySelectorAll('[data-refresh-runtime]')) {
+    if (node.firstChild?.disabled === Boolean(runtimeStatus.request)) continue;
+    node.replaceChildren(refresh('Refresh local status', runtimeStatus, refreshRuntime));
+  }
+  for (const node of page.querySelectorAll('[data-local-check]')) {
+    node.replaceChildren(...[feedback(runtimeStatus, 'local status')].filter(Boolean));
+  }
   for (const node of page.querySelectorAll('[data-runtime]')) {
     const { runtime: id, part, registry } = node.dataset;
     const state = readRuntime(id, registry);
     const record = selected?.contract.id === id ? selected : null;
-    const signature = JSON.stringify([state, record?.approved]);
+    const blocked = appBusy(id) || Boolean(runtimeStatus.request || runtimeStatus.error);
+    const signature = JSON.stringify([state, record?.approved, blocked, record?.removalBlock, part === 'remove' && awsBusy()]);
     if (signature === node.dataset.signature) continue;
     node.dataset.signature = signature;
     if (part === 'state') node.replaceChildren(statePill(state));
     if (part === 'detail') node.replaceChildren(state.detail);
     if (part === 'url') node.replaceChildren(state.url ? external(state.url) : '—');
-    if (part === 'actions' && record) node.replaceChildren(localLifecycle(record, state));
+    if (part === 'actions' && record) node.replaceChildren(localLifecycle(record, state, blocked));
+    if (part === 'remove' && record) node.replaceChildren(removalAction(record, state, blocked));
+  }
+  for (const fieldset of page.querySelectorAll('[data-local-actions]')) {
+    fieldset.disabled = appBusy(fieldset.dataset.localActions);
   }
   const overview = page.querySelector('[data-local-summary]');
   if (overview) {
+    const health = runtimeStatus.value;
+    const inventory = registry.value;
     const checks = (health?.checks ?? []).map(item => ({ ...item, ...readRuntime(item.id, item.registry) }));
     const active = checks.filter(item => ['ready', 'starting', 'stopping', 'unhealthy'].includes(item.state));
     const unknown = checks.filter(item => item.state === 'unknown').length;
     const running = active.filter(item => ['ready', 'unhealthy'].includes(item.state)).length;
     const registered = inventory ? inventory.apps.length + (inventory.legacy.apps?.length ?? 0) : undefined;
     overview.replaceChildren(metrics(
-      metric('Registered applications', registered, 'Local contract and compatibility registries'),
-      metric('Running locally', health && !health.error ? (unknown ? running + ' confirmed' : running) : undefined,
+      metric('Registered applications', resourceValue(registry, registered, 'Loading…'), 'Local contract and compatibility registries'),
+      metric('Running locally', resourceValue(runtimeStatus, health && (unknown ? running + ' confirmed' : running)),
         unknown ? unknown + (unknown === 1 ? ' status check unavailable' : ' status checks unavailable') : 'Ready or unhealthy runtimes'),
-      metric('In progress', health && !health.error ? active.filter(item => ['starting', 'stopping'].includes(item.state)).length : undefined,
+      metric('In progress', resourceValue(runtimeStatus, health && active.filter(item => ['starting', 'stopping'].includes(item.state)).length),
         'Applications starting or stopping')),
     panel('Active applications', active.length ? table(['Application', 'Status', 'URL'], active.map(item => [
       item.registry === 'contract' ? button(item.id, () => openRecord(item.id), 'inline-link') : item.id,
       statePill(item), item.url ? external(item.url) : '—',
-    ])) : paragraph(health?.error ?? (health ? 'No active local applications were detected.' : 'Checking runtime status…')),
-    paragraph('Last checked · ' + time(health?.checkedAt)),
+    ])) : health ? paragraph(unknown ? 'No active runtimes were confirmed. Some status checks were unavailable.'
+      : 'No active local applications were detected.')
+      : !runtimeStatus.error && loading('Checking runtime status…'),
+    feedback(runtimeStatus, 'local status'), feedback(registry, 'the workspace registry'),
+    health && paragraph('Last checked · ' + time(health.checkedAt)),
     inventory?.legacy.error && paragraph(inventory.legacy.error, 'error-text'), actions(nav('View applications', 'applications'))));
   }
 }
 
 function refreshRuntime() {
-  if (!csrf || localRequest) return localRequest;
-  const session = csrf;
-  localRequest = api('health').then(value => {
-    if (session !== csrf) return;
-    health = value;
-    updateRuntime();
-  }).catch(error => {
-    if (session !== csrf) return;
-    health = { error: error.message, checks: [] };
-    updateRuntime();
-  }).finally(() => { localRequest = undefined; });
-  return localRequest;
+  return load(runtimeStatus, 'health', updateRuntime);
 }
 
 function overview() {
@@ -374,43 +445,66 @@ function overview() {
 }
 
 function awsOverview() {
+  const production = productionStatus.value;
   return [section('AWS overview', 'Connection, permissions, and production activity.'),
     el('div', { class: 'stack' },
-      metrics(metric('Published applications', production?.catalog?.value?.length, 'Managed AWS catalog'),
-        metric('Production host', production?.host?.value, 'EC2 state'),
-        metric('Starts remaining', production?.lease?.value?.remaining, 'Resets at midnight UTC')),
+      metrics(metric('Published applications', productionValue(production?.catalog?.value?.length), 'Managed AWS catalog'),
+        metric('Production host', productionValue(production?.host?.value), 'EC2 state'),
+        metric('Starts remaining', productionValue(production?.lease?.value?.remaining), 'Resets at midnight UTC')),
       productionPanel(),
       panel('Recent failures', el('div', { 'data-activity': 'failures' }), actions(nav('Open Activity', 'activity'))))];
 }
 
 async function openRecord(id, destination = 'applications', environment = scope()) {
+  if (selectionRequest?.id === id && selectionRequest.origin === location.hash) return;
+  const request = { id, origin: location.hash, session: csrf };
+  selectionRequest = request;
+  selectionError = undefined;
+  const current = () => selectionRequest === request && request.session === csrf && request.origin === location.hash;
+  const showProgress = () => {
+    for (const node of page.querySelectorAll('[data-selection]')) {
+      node.replaceChildren(...[selectionRequest ? loading('Loading application…')
+        : selectionError && paragraph(selectionError.message, 'error-text')].filter(Boolean));
+    }
+  };
+  showProgress();
   try {
-    selected = await api('apps/' + id);
+    const record = await api('apps/' + id);
+    if (!current()) return;
+    selected = record;
     if (destination === 'editor') draft = { value: structuredClone(selected.contract), fingerprint: selected.fingerprint, registeredId: id };
     const item = destination === 'applications' && environment === 'local' ? id : undefined;
+    selectionRequest = undefined;
     if (route() === destination && scope() === environment && routeItem() === item) render();
     else navigate(destination, environment, item);
-  } catch (error) { if (csrf) notify(error.message, true); }
+  } catch (error) {
+    if (current()) selectionError = { id, message: error.message };
+  } finally {
+    if (selectionRequest === request) {
+      selectionRequest = undefined;
+      showProgress();
+    }
+  }
 }
 
-function localLifecycle(record, runtime) {
+function localLifecycle(record, runtime, blocked) {
   const id = record.contract.id;
   const opts = recordOptions(record);
   const canStop = record.approved || record.contract.runtime.mode === 'native' || !record.contract.runtime.driver;
   const details = nav('Diagnostics', 'diagnostics', 'button', 'local', id);
   if (runtime.state === 'ready' || runtime.state === 'unhealthy' || runtime.state === 'failed' && runtime.startedAt) {
     return actions(runtime.url && external(runtime.url, 'Open application'),
-      button('Stop locally', () => runOperation('stop', opts, ['Stop local application', 'This ends the current local run.', id]), undefined, !canStop),
+      button('Stop locally', () => runOperation('stop', opts, ['Stop local application', 'This ends the current local run.', id]), undefined, !canStop || blocked),
       button('Restart locally', () => runOperation('restart', opts, ['Restart local application', 'This stops and starts the reviewed application.', id]),
-        undefined, !record.approved), details);
+        undefined, !record.approved || blocked), details);
   }
   if (runtime.state === 'starting' || runtime.state === 'stopping') {
     return actions(paragraph(runtime.detail), runtime.job && activityLink(runtime.job), details);
   }
-  if (runtime.state === 'checking') return paragraph(runtime.detail);
-  if (runtime.state === 'unknown') return actions(refreshButton(), details);
+  if (runtime.state === 'checking') return loading(runtime.detail);
+  if (runtime.state === 'unknown' || runtime.state === 'error') return actions(refreshButton(), details);
   const failed = runtime.state === 'failed';
-  return actions(button(failed ? 'Retry start' : 'Start locally', () => runOperation('start', opts), 'primary', !record.approved),
+  return actions(button(failed ? 'Retry start' : 'Start locally', () => runOperation('start', opts), 'primary', !record.approved || blocked),
     details, failed && runtime.job && activityLink(runtime.job, 'View failed operation'));
 }
 
@@ -418,13 +512,22 @@ function localActions(record) {
   const id = record.contract.id;
   return [
     runtimeCell(id, 'actions'),
-    actions(button('Edit contract', () => openRecord(id, 'editor', 'local')),
+    el('fieldset', { 'data-local-actions': id, class: 'action-group' }, actions(button('Edit contract', () => openRecord(id, 'editor', 'local')),
       button('Approve reviewed contract', () => runOperation('approve', recordOptions(record), approvalPrompt(id)), undefined, record.approved),
       record.contract.runtime.mode === 'docker' && record.contract.runtime.driver &&
         button('Build with reviewed driver', () => runOperation('build', recordOptions(record),
           ['Build reviewed application', 'This executes the approved local Docker driver. Review its build inputs before proceeding.', id]), undefined, !record.approved),
-      button('Open AWS deployment', () => navigate('deployment', 'aws'))),
+      button('Open AWS deployment', () => navigate('deployment', 'aws')))),
   ];
+}
+
+function removalAction(record, runtime, blocked) {
+  const id = record.contract.id;
+  if (record.removalBlock) return paragraph(record.removalBlock);
+  const stopped = runtime.state === 'stopped' || runtime.state === 'failed' && !runtime.startedAt;
+  return actions(button('Remove application', () => runOperation('remove', recordOptions(record),
+    ['Remove application', 'Remove the registered contract, its approval, and saved contract history. PHM keeps the original source, images, archives, settings, secrets, logs, application data, and AWS resources.', id]),
+  'danger', !stopped || blocked || awsBusy()));
 }
 
 function ordinaryEnvironment(record) {
@@ -440,13 +543,20 @@ function ordinaryEnvironment(record) {
       const values = Object.fromEntries(settingsFields.filter(field => field.value).map(field => [field.name, field.value]));
       await submitSettings(event.submitter, record, 'environment', { values }, result);
     } },
-    el('div', { class: 'fields' }, settingsFields.map(field => el('label', {}, field.name, field))),
-    actions(el('button', { type: 'submit' }, 'Save local settings')), result)
+    el('fieldset', { class: 'action-group stack', 'data-local-actions': id },
+      el('div', { class: 'fields' }, settingsFields.map(field => el('label', {}, field.name, field))),
+      actions(el('button', { type: 'submit' }, 'Save local settings')), result))
       : paragraph('This contract declares no ordinary environment settings.'),
     secretForm(record));
 }
 
 async function submitSettings(submit, record, operation, values, result) {
+  const id = record.contract.id;
+  if (appBusy(id) || operation === 'aws-secret' && awsBusy()) return;
+  const session = csrf;
+  submitting.set(id, { id, operation, environment: operation === 'aws-secret' ? 'aws' : 'local' });
+  updateRuntime();
+  if (operation === 'aws-secret') updateProduction();
   submit.disabled = true;
   try {
     await api('operation', { operation, ...recordOptions(record), ...values });
@@ -455,7 +565,14 @@ async function submitSettings(submit, record, operation, values, result) {
   } catch (error) {
     result.textContent = error.message;
     result.className = 'error-text';
-  } finally { submit.disabled = false; }
+  } finally {
+    submit.disabled = false;
+    if (session === csrf) {
+      submitting.delete(id);
+      updateRuntime();
+      if (operation === 'aws-secret') updateProduction();
+    }
+  }
 }
 
 function secretForm(record, aws = false) {
@@ -468,7 +585,7 @@ function secretForm(record, aws = false) {
     references.map(ref => el('option', { value: ref.name }, ref.name)));
   const secretValue = el('input', { type: 'password', autocomplete: 'off', required, maxlength: 4096 });
   const rotate = el('input', { type: 'checkbox' });
-  const blocked = aws && !production?.connection?.value;
+  const blocked = aws && (awsBusy() || Boolean(productionStatus.error) || !productionStatus.value?.connection?.value);
   return el('form', { class: 'stack', onsubmit: async event => {
     event.preventDefault();
     const submit = event.submitter;
@@ -487,7 +604,8 @@ function secretForm(record, aws = false) {
   } },
   paragraph(aws ? 'Parameter Store writes require an AWS profile with scoped SecureString access.'
     : 'Local secret values are saved in owner-only files.'),
-  el('fieldset', { disabled: blocked, class: 'stack' }, el('legend', {}, aws ? 'AWS Parameter Store' : 'Local secret file'),
+  el('fieldset', { disabled: blocked, class: 'stack', ...(aws ? { 'data-aws-secret': id } : { 'data-local-actions': id }) },
+    el('legend', {}, aws ? 'AWS Parameter Store' : 'Local secret file'),
     el('div', { class: 'fields' }, el('label', {}, 'Secret reference', secretName), el('label', {}, 'New secret value', secretValue)),
     el('label', {}, rotate, 'Replace an existing value'),
     actions(el('button', { type: 'submit' }, 'Save secret')), result));
@@ -508,7 +626,7 @@ function localDetails(record) {
       ['Readiness', runtimeCell(id, 'detail')],
       ['Local URL', runtimeCell(id, 'url')],
     ]), localActions(record),
-    record.history.length > 0 && el('div', { class: 'stack' },
+    record.history.length > 0 && el('fieldset', { class: 'action-group stack', 'data-local-actions': id },
       el('label', {}, 'Previous approved contract', historical),
       actions(button('Review approved version', async () => {
         try {
@@ -517,20 +635,29 @@ function localDetails(record) {
         } catch (error) { preview.replaceChildren(paragraph(error.message, 'error-text')); }
       }), button('Restore approved version', () => runOperation('restore', { ...recordOptions(record), previous: historical.value },
         ['Restore local contract', 'This replaces the current local contract with the chosen approved bytes. Publication is a separate operation.', id]))), preview)),
-    ordinaryEnvironment(record));
+    ordinaryEnvironment(record),
+    panel('Remove application',
+      paragraph('Stop the application and unpublish any production release first. PHM checks the production catalog and lease before removing the local registration.'),
+      runtimeCell(id, 'remove')));
 }
 
 function productionApps() {
+  const production = productionStatus.value;
   const apps = production?.catalog?.value;
   const lease = production?.lease?.value;
   const host = production?.host?.value;
   const connected = Boolean(production?.connection?.value);
   const available = connected && production.configured;
-  const busy = jobs.some(job => jobScope(job) === 'aws' && job.state === 'running');
+  const busy = awsBusy() || Boolean(productionStatus.error);
   const canActivate = available && !busy && (!lease || lease.phase === 'idle' && lease.remaining > 0)
     && (!host || host === 'stopped');
-  return panel('Published applications', actions(button('Check production', refreshProduction), nav('AWS settings', 'settings')),
-    apps === undefined ? paragraph(production?.catalog?.error ?? production?.connection?.error ?? 'Checking the AWS catalog…')
+  const issue = production?.catalog?.error ?? production?.connection?.error;
+  const unavailable = production?.catalog?.unavailable ?? production?.connection?.unavailable;
+  return panel('Published applications', actions(productionRefresh(), nav('AWS settings', 'settings')),
+    feedback(productionStatus, 'production status'),
+    apps === undefined ? issue ? paragraph(issue, 'error-text')
+      : production ? paragraph(unavailable ?? 'The production catalog is unavailable.')
+        : !productionStatus.error && loading('Checking the AWS catalog…')
       : !apps.length ? paragraph('The managed production catalog has no published releases.')
         : table(['Application', 'Approved contract', 'Access', 'Status', 'Operations'], apps.map(app => {
           const running = lease?.project === app.id && lease?.fingerprint === app.contractSha256 && lease?.ready;
@@ -543,10 +670,10 @@ function productionApps() {
             actions(running && external(publicLink || (production.launcher && production.launcher + '/app'), 'Open application'),
               button('Activate', () => runOperation('activate', { id: app.id },
                 ['Activate production', 'This starts billable EC2 capacity and uses one UTC daily activation if accepted.', app.id]),
-              undefined, !canActivate),
+              undefined, !canActivate || appBusy(app.id)),
               button('Unpublish', () => runOperation('unpublish', { id: app.id },
                 ['Unpublish production release', 'This removes future selections and closes visitor access. An active session must be stopped separately.', app.id]),
-              undefined, !connected || busy))];
+              undefined, !connected || busy || appBusy(app.id)))];
         })),
     actions(button('Request production shutdown', () => runOperation('production-stop', {},
       ['Shut down production', 'This ends the current shared production session. Check the active application before proceeding.', 'shutdown']),
@@ -563,23 +690,26 @@ function awsApplications() {
 }
 
 function applications() {
+  const inventory = registry.value;
   const apps = inventory?.apps;
   return [
     section('Local applications', 'Inspect registered contracts and manage local runtimes.',
-      actions(button('Refresh list', async event => {
-        event.target.disabled = true;
-        try { inventory = await api('apps'); await refreshRuntime(); render(); } catch (error) { if (csrf) notify(error.message, true); }
-      }), button('New application', () => { draft = { value: blankContract() }; navigate('editor'); }, 'primary'))),
+      actions(el('span', { 'data-refresh-registry': '' },
+        refresh('Refresh list', registry, () => { void refreshRegistry(); void refreshRuntime(); })),
+        button('New application', () => { draft = { value: blankContract() }; navigate('editor'); }, 'primary'))),
     el('div', { class: 'stack' },
-      panel('Version 1 contracts', apps === undefined ? paragraph('Loading workspace registry…')
+      panel('Version 1 contracts', el('div', { 'data-registry-feedback': '' }, feedback(registry, 'the workspace registry')),
+        el('div', { 'data-local-check': '' }),
+        apps === undefined ? !registry.error && loading('Loading workspace registry…')
         : apps.length ? table(['Application', 'Runtime', 'Review', 'Status', 'URL'], apps.map(app => [
           app.error ? app.id : button(app.id, () => openRecord(app.id), 'inline-link'), app.mode ?? 'Unavailable',
           app.error ? pill('Invalid contract', 'bad') : pill(app.approved ? 'Approved' : 'Review required', app.approved ? 'good' : ''),
           runtimeCell(app.id, 'state'), runtimeCell(app.id, 'url'),
         ])) : paragraph('No version 1 contracts are registered. Create one or import an existing JSON contract.')),
+      selectionProgress(),
       selected && (!routeItem() || routeItem() === selected.contract.id) && localDetails(selected),
       inventory?.legacy.apps?.length > 0 && panel('Compatibility registry',
-        paragraph('Use npm run phm:app for supervised onboarding projects and npm run phm for earlier local projects.'),
+        paragraph('Use npm run phm:app for supervised onboarding projects and npm run phm for earlier local projects. Removal of compatibility registry entries is unsupported.'),
         table(['Application', 'Workflow', 'Status', 'URL'], inventory.legacy.apps.map(app =>
           [app.id, app.onboarding ? 'Local onboarding' : 'Legacy runtime', runtimeCell(app.id, 'state', 'compatibility'),
             runtimeCell(app.id, 'url', 'compatibility')]))),
@@ -613,13 +743,36 @@ function editor() {
           throw new Error('Keep the registered ID. Create a new draft to register a different app.');
         }
         const { id } = await api('apps', { ...(raw === undefined ? { contract } : { raw }), fingerprint: draft.fingerprint });
-        inventory = await api('apps');
+        await refreshRegistry();
         void refreshRuntime();
         await openRecord(id, scope() === 'aws' ? 'deployment' : 'applications');
         notify('Saved ' + id + ' to the local catalog.');
       },
     }),
   ];
+}
+
+function publicationControls() {
+  const { value: production, request, error } = productionStatus;
+  const id = selected?.contract.id;
+  if (!id) return [];
+  const catalog = production?.catalog;
+  const connection = production?.connection;
+  const issue = error ?? connection?.error ?? catalog?.error;
+  const unavailable = connection?.unavailable ?? catalog?.unavailable ??
+    (catalog?.value && !production.bucketConfigured ? 'Set the private artifact bucket in AWS Settings.' : undefined);
+  const ready = Boolean(connection?.value && catalog?.value && production.bucketConfigured);
+  return [
+    actions(button('Publish to AWS', () => runOperation('publish', {
+      ...recordOptions(selected), archive, public: visitorAccess,
+    }, ['Publish production release', visitorAccess
+      ? 'This uploads the approved objects and enables visitors to request billable activations.'
+      : 'This uploads approved objects to S3 and changes the production catalog.', id]), 'primary',
+    !ready || awsBusy() || appBusy(id) || Boolean(issue) || !selected.approved || !selected.contract.release?.production)),
+    production === undefined && !error ? loading('Checking AWS access for publication…')
+      : request ? feedback(productionStatus, 'AWS access')
+        : issue ? paragraph(issue, 'error-text') : unavailable && paragraph(unavailable),
+  ].filter(Boolean);
 }
 
 function deployment() {
@@ -629,21 +782,23 @@ function deployment() {
     oninput: event => { archive = event.target.value; } });
   const enableVisitors = el('input', { type: 'checkbox', checked: visitorAccess,
     oninput: event => { visitorAccess = event.target.checked; } });
-  const chooser = el('select', { 'aria-label': 'Registered application', onchange: event => {
+  const inventory = registry.value;
+  const valid = (inventory?.apps ?? []).filter(app => !app.error);
+  const chooser = el('select', { 'aria-label': 'Registered application', disabled: !inventory || !valid.length, onchange: event => {
     if (event.target.value) void openRecord(event.target.value, 'deployment');
     else { selected = null; render(); }
-  } }, el('option', { value: '' }, 'Select a registered application'), (inventory?.apps ?? []).filter(app => !app.error).map(app =>
+  } }, el('option', { value: '' }, 'Select a registered application'), valid.map(app =>
     el('option', { value: app.id, selected: app.id === id }, app.id)));
-  const publicationIssue = !production?.connection?.value ? production?.connection?.error ?? 'Check the AWS connection before publishing.'
-    : !production.catalog?.value ? production.catalog?.error ?? 'Catalog read access is required.'
-      : !production.bucketConfigured ? 'Set the private artifact bucket in AWS Settings.' : undefined;
-  const publishing = jobs.some(job => jobScope(job) === 'aws' && job.state === 'running');
   return [
     section('AWS deployment', 'Prepare and publish an approved production release.'),
     el('div', { class: 'stack' },
       panel('Prepare the release',
         paragraph('Review the source revision, dependencies, entry point, and Dockerfile. Keep application files in workspace/packaging/ and AWS archives in workspace/artifacts/.'),
         el('label', {}, 'Registered application', chooser),
+        feedback(registry, 'the workspace registry'),
+        !inventory && !registry.error && loading('Loading workspace registry…'),
+        inventory && !valid.length && paragraph('No deployable contracts were found in the workspace registry.'),
+        selectionProgress(),
         actions(button('Create or import a contract', () => { draft = { value: blankContract() }; navigate('editor'); }),
           id && button('Open release contract', () => openRecord(id, 'editor')),
           id && button('Test locally', () => navigate('applications', 'local'))),
@@ -672,17 +827,12 @@ function deployment() {
         }),
         el('label', {}, enableVisitors, 'Allow anonymous visitors to launch this release'),
         paragraph('Visitor access requires an existing wildcard API mapping and an explicit project DNS record.'),
-        actions(button('Publish to AWS', () => runOperation('publish', {
-          ...recordOptions(selected), archive, public: visitorAccess,
-        }, ['Publish production release', visitorAccess
-          ? 'This uploads the approved objects and enables visitors to request billable activations.'
-          : 'This uploads approved objects to S3 and changes the production catalog.', id]), 'primary',
-        Boolean(publicationIssue) || publishing || !selected.approved || !contract.release?.production)),
-        publicationIssue && paragraph(publicationIssue, 'error-text')),
+        el('div', { 'data-publication': '' }, publicationControls())),
       id && contract.runtime.mode === 'native' && panel('Production packaging',
         paragraph('Managed production requires a single Docker service. Prepare a reviewed image and switch the release contract to Docker.')),
       id && panel('Production secrets', secretForm(selected, true)),
-      panel('AWS access', actions(button('Check production', refreshProduction), nav('AWS settings', 'settings'),
+      panel('AWS access', actions(el('span', { 'data-aws-check': '' }, productionRefresh(), feedback(productionStatus, 'production status')),
+        nav('AWS settings', 'settings'),
         nav('View published applications', 'applications')),
       paragraph('A successful identity check confirms authentication. Release changes also require the appropriate S3 and DynamoDB write grants.'))),
   ];
@@ -698,6 +848,7 @@ const diagnosticHints = {
 };
 
 function diagnostics() {
+  const inventory = registry.value;
   const options = [...(inventory?.apps ?? []).filter(app => !app.error), ...(inventory?.legacy.apps ?? [])];
   const requested = routeItem() ?? selected?.contract.id;
   const select = el('select', { 'aria-label': 'Application' }, el('option', { value: '' }, 'Choose an application'),
@@ -705,21 +856,32 @@ function diagnostics() {
   const output = el('div', { 'aria-live': 'polite' });
   const tools = actions();
   const operationOutput = el('div', { 'aria-live': 'polite' });
-  let revision = 0;
+  let reportStatus = {};
+  let operationPending = false;
 
   async function inspect(id) {
-    const current = ++revision;
-    tools.replaceChildren();
-    operationOutput.replaceChildren();
-    output.replaceChildren(paragraph(id ? 'Checking runtime and health…' : 'Choose a registered application to see its diagnostics.'));
-    if (!id) return;
-    try {
-      const report = await api('diagnostics/' + id);
-      if (current !== revision || !output.isConnected) return;
+    if (!id) {
+      reportStatus = {};
+      tools.replaceChildren();
+      operationOutput.replaceChildren();
+      output.replaceChildren(inventory ? paragraph(options.length ? 'Choose a registered application to see its diagnostics.'
+        : 'No registered applications are available for diagnostics.') : feedback(registry, 'the workspace registry')
+        ?? loading('Loading workspace registry…'));
+      return;
+    }
+    const resource = reportStatus;
+    return load(resource, 'diagnostics/' + id, () => {
+      if (resource !== reportStatus) return;
+      const report = resource.value;
+      if (!report) {
+        output.replaceChildren(resource.error ? paragraph(resource.error, 'error-text') : loading('Checking runtime and health…'));
+        tools.replaceChildren(refresh('Check health', resource, () => inspect(id)));
+        return;
+      }
       const { runtime, health, checkedAt, restriction, compatibility, operatorCommand } = report;
-      const latest = (await api('jobs').catch(() => jobs)).find(job => job.application === id && jobScope(job) === 'local');
-      if (current !== revision || !output.isConnected) return;
+      const latest = jobs.find(job => job.application === id && jobScope(job) === 'local');
       output.replaceChildren(
+        ...[feedback(resource, 'the health report')].filter(Boolean),
         list([['Runtime status', statePill(runtime)],
           ['Health check', health ? el('code', {}, 'GET ' + health.path + ' · expected HTTP ' + health.status) : 'Unavailable'],
           ['Latest result', runtime.detail], ['Checked', time(checkedAt)],
@@ -733,31 +895,33 @@ function diagnostics() {
         operatorCommand && el('pre', {}, operatorCommand),
         actions(runtime.url && external(runtime.url, 'Open application'), nav('Local applications', 'applications', 'button', 'local',
           compatibility ? undefined : id)));
-      tools.replaceChildren(button('Check health', () => inspect(id)),
-        ...(!compatibility ? [button('Check configuration', event => operation('doctor', id, event.currentTarget)),
-          button('Read local logs', event => operation('logs', id, event.currentTarget), undefined, Boolean(restriction))] : []));
-    } catch (error) {
-      if (current !== revision || !output.isConnected) return;
-      output.replaceChildren(paragraph(error.message, 'error-text'));
-      tools.replaceChildren(button('Check health', () => inspect(id)));
-    }
+      tools.replaceChildren(refresh('Check health', resource, () => inspect(id)),
+        ...(!compatibility ? [button('Check configuration', () => operation('doctor', id), undefined, Boolean(resource.request)),
+          button('Read local logs', () => operation('logs', id), undefined, Boolean(resource.request || restriction))] : []));
+    });
   }
 
-  async function operation(name, id, trigger) {
-    const current = revision;
-    trigger.disabled = true;
-    operationOutput.replaceChildren(paragraph(name === 'logs' ? 'Reading logs…' : 'Checking configuration…'));
+  async function operation(name, id) {
+    if (operationPending || reportStatus.request) return;
+    const current = reportStatus;
+    operationPending = true;
+    const buttons = [...tools.querySelectorAll('button')].filter(control => !control.disabled);
+    for (const control of buttons) control.disabled = true;
+    operationOutput.replaceChildren(loading(name === 'logs' ? 'Reading logs…' : 'Checking configuration…'));
     try {
       const record = await api('apps/' + id);
       const result = await api('operation', { operation: name, ...recordOptions(record) });
-      if (current !== revision) return;
+      if (current !== reportStatus) return;
       const empty = name === 'logs' && (!result.detail?.trim() || /^No .*logs\.?$/.test(result.detail));
       operationOutput.replaceChildren(el('small', {}, (name === 'logs' ? 'Local logs' : 'Configuration') + ' · ' + time(Date.now())),
         empty ? paragraph('No local log output is available for this run.') : el('pre', {}, result.detail),
         ...(result.url ? [external(result.url, 'Open application')] : []));
     } catch (error) {
-      if (current === revision) operationOutput.replaceChildren(paragraph(error.message, 'error-text'));
-    } finally { trigger.disabled = false; }
+      if (current === reportStatus) operationOutput.replaceChildren(paragraph(error.message, 'error-text'));
+    } finally {
+      operationPending = false;
+      for (const control of buttons) control.disabled = false;
+    }
   }
   select.addEventListener('change', () => {
     if (select.value) navigate('diagnostics', 'local', select.value);
@@ -850,8 +1014,23 @@ function routeItem() {
   return /^[a-z0-9-]{1,63}$/.test(item ?? '') ? item : undefined;
 }
 
-let inventoryRequest;
-let recordRequest;
+const needsRegistry = () => scope() === 'local' && ['overview', 'applications', 'diagnostics'].includes(route()) || route() === 'deployment';
+function refreshRegistry() {
+  return load(registry, 'apps', () => {
+    if (!needsRegistry()) return;
+    if (!registry.request) render();
+    else {
+      const trigger = page.querySelector('[data-refresh-registry] button');
+      if (trigger) trigger.disabled = true;
+      const indicator = page.querySelector('[data-registry-feedback]');
+      if (indicator) indicator.replaceChildren(...[feedback(registry, 'the workspace registry')].filter(Boolean));
+      updateRuntime();
+    }
+  }, inventory => {
+    if (selected && !inventory.apps.some(app => app.id === selected.contract.id && !app.error)) selected = null;
+  });
+}
+
 function render() {
   if (!csrf) return;
   const view = route();
@@ -868,7 +1047,7 @@ function render() {
   if (view === 'settings') {
     page.replaceChildren(section(environment === 'local' ? 'Local settings' : 'AWS settings',
       environment === 'local' ? 'Workspace and local runtime requirements.' : 'Configure the connection to the deployed PHM stack.'),
-    panel(null, paragraph('Loading…')));
+    panel(null, loading('Loading settings…')));
     void settings(version);
   } else {
     page.replaceChildren(...pages[environment][view]());
@@ -876,32 +1055,22 @@ function render() {
   updateActivity();
   updateRuntime();
   if (old && !old.isConnected && view !== 'editor') $('#main').focus({ preventScroll: true });
-  const needsInventory = environment === 'local' && ['overview', 'applications', 'diagnostics'].includes(view) || view === 'deployment';
-  if (inventory === undefined && needsInventory && !inventoryRequest) {
-    inventoryRequest = api('apps').then(value => {
-      if (!csrf) return;
-      inventory = value;
-      if (viewVersion === version || scope() === 'local' && ['overview', 'applications', 'diagnostics'].includes(route()) || route() === 'deployment') render();
-    }).catch(error => { if (csrf) notify(error.message, true); }).finally(() => { inventoryRequest = undefined; });
-  }
-  if (environment === 'local' && ['overview', 'applications'].includes(view)) void refreshRuntime();
+  if (needsRegistry() && !registry.value && !registry.error) void refreshRegistry();
+  if (environment === 'local' && ['overview', 'applications'].includes(view)
+      && !runtimeStatus.value && !runtimeStatus.error) void refreshRuntime();
   const id = routeItem();
-  if (environment === 'local' && view === 'applications' && id && selected?.contract.id !== id && !recordRequest) {
-    recordRequest = api('apps/' + id).then(record => {
-      if (!csrf || scope() !== 'local' || route() !== 'applications' || routeItem() !== id) return;
-      selected = record;
-      render();
-    }).catch(error => { if (csrf && routeItem() === id) notify(error.message, true); })
-      .finally(() => { recordRequest = undefined; });
+  if (environment === 'local' && view === 'applications' && id && selected?.contract.id !== id && selectionError?.id !== id) {
+    void openRecord(id);
   }
-  if (environment === 'aws' && !production && ['overview', 'applications', 'diagnostics', 'deployment'].includes(view)) void refreshProduction();
+  if (environment === 'aws' && productionViews.includes(view) && !productionStatus.value && !productionStatus.error) void refreshProduction();
 }
 
 window.addEventListener('hashchange', () => {
+  selectionError = undefined;
   notify('');
   render();
   window.scrollTo(0, 0);
 });
-api('session').then(session => { showShell(session); void pollJobs(); }).catch(error => {
+api('session').then(showShell).catch(error => {
   if ($('#login').hidden) showLogin(error.message);
 });

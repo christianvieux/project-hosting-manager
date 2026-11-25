@@ -184,6 +184,26 @@ Unpublishing removes the application from future catalog selections and
 closes its visitor route. Request shutdown separately for an active lease.
 Retain the S3 objects for active leases and any approved rollback window.
 
+## Remove a local registration
+
+Configure the same AWS CLI profile, region, and `PHM_LEASE_TABLE` used by the
+production installation. PHM uses the catalog and lease reads to confirm the
+application is unpublished and has no active production session. Stop the
+local runtime, wait for running operations, and unpublish explicitly if
+needed. The confirmation repeats the exact application ID.
+
+```sh
+npm run phm -- unregister <id> --confirm <id>
+```
+
+The command removes the version 1 contract, its approval, and saved Console
+contract history and approvals under the selected workspace. Source, images,
+archives, local settings, logs, secrets, persistent data, and AWS resources
+are retained. Registering the same contract again requires fresh approval.
+Archive a same-ID local compatibility manifest first. Compatibility registry
+entries, custom Docker drivers, and catalogs outside the selected workspace
+are outside this workflow.
+
 ## Enable visitor access for a release
 
 Publish with `npm run phm -- publish "$id" "$archive" --public` only when

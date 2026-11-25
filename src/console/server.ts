@@ -5,11 +5,12 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { setTimeout as pause } from 'node:timers/promises';
 import { checkedEntry, idPattern, requireApproval, shaPattern } from '../catalog.ts';
+import { withApplicationOperation } from '../application-operation.ts';
 import { publishRelease, unpublishRelease } from '../publication.ts';
 import { createParameterStore, validSecret } from '../secrets.ts';
 import { createSessions, initializePassword, passwordVerifier } from './auth.ts';
 import { applicationId, archiveMetadata, archivePath, contractInput, current, draftContract, entryHash, inspect, inspectHistory, localInventory,
-  register, restore, review, runLocal, saveLocalSecret, saveSettings, showLogs } from './apps.ts';
+  register, restore, review, runLocal, saveLocalSecret, saveSettings, showLogs, unregister } from './apps.ts';
 import { ConsoleError, input, message, object } from './files.ts';
 import { createJobs } from './jobs.ts';
 import { production } from '../production.ts';
@@ -142,7 +143,8 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     if (path === '/api/apps' && method === 'POST') {
       const body = await jsonBody(request);
       const { contract, bytes } = draftContract(body);
-      return send(response, { id: await jobs.exclusive([contract.id], () => register(contract, body.fingerprint, bytes)) });
+      return send(response, { id: await jobs.exclusive([contract.id], () =>
+        withApplicationOperation(contract.id, () => register(contract, body.fingerprint, bytes))) });
     }
     const application = /^\/api\/apps\/([a-z0-9-]+)$/.exec(path)?.[1];
     if (application && idPattern.test(application) && method === 'GET') return send(response, await inspect(application));
@@ -156,7 +158,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
       if (operation === 'production-stop' || operation === 'activate' || operation === 'unpublish') {
         const id = operation === 'production-stop' ? undefined : applicationId(body.id);
         confirm(body.confirmation, id ?? 'shutdown');
-        return send(response, await jobs.start(['production', ...(id ? [id] : [])], operation, id, async () => {
+        const work = async () => {
           if (operation === 'unpublish') {
             await aws.catalogAccess();
             const removed = await unpublishRelease(id!);
@@ -164,10 +166,18 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
               : 'The application was already absent from the production catalog.';
           }
           return aws.control(operation === 'activate' ? 'start' : 'stop', id);
-        }), 202);
+        };
+        return send(response, await jobs.start(['production', ...(id ? [id] : [])], operation, id, work), 202);
       }
       const id = applicationId(body.id);
       input(typeof body.fingerprint === 'string', 'Reopen the saved contract to select its reviewed fingerprint.');
+      if (operation === 'remove') {
+        confirm(body.confirmation, id);
+        return send(response, await jobs.start([id, 'production'], operation, id, async () => {
+          await unregister(id, body.fingerprint as string, aws.assertUnpublished);
+          return 'Removed the registration, approval, and saved contract history. Application files, settings, secrets, data, and AWS resources were retained.';
+        }), 202);
+      }
       if (operation === 'status' || operation === 'doctor' || operation === 'logs') {
         const record = await current(id, body.fingerprint);
         if (operation === 'status') return send(response, await recordStatus(record));
@@ -176,7 +186,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
         return send(response, { detail, url: runtime?.url });
       }
       if (operation === 'environment' || operation === 'local-secret' || operation === 'aws-secret') {
-        return send(response, await jobs.exclusive([id], async () => {
+        return send(response, await jobs.exclusive([id], () => withApplicationOperation(id, async () => {
           const { contract } = await current(id, body.fingerprint);
           if (operation === 'environment') {
             await saveSettings(contract, body.values);
@@ -191,7 +201,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
             await createParameterStore().put(secret.parameter, body.value, body.replace === true);
           }
           return { saved: true };
-        }));
+        })));
       }
       if (operation === 'approve' || operation === 'restore' || operation === 'publish' || operation === 'build'
           || operation === 'start' || operation === 'stop' || operation === 'restart') {
