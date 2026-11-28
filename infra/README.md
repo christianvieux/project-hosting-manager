@@ -95,8 +95,8 @@ from the activation limits.
 Use the regional HTTP API and the managed catalog. Set `project_domain` to
 your base domain (for example, `projects.example.com`). Set
 `project_status_origin` only if a specific HTTPS site needs browser access
-to the anonymous project status API. Route a new project with its own CNAME
-and preserve existing project and wildcard records.
+to the anonymous project status API. The catalog and wildcard API mapping
+route each application by hostname.
 
 1. Use the deployed Terraform inputs with `enable_public_projects=true`
    and `map_public_projects=false`. Review the plan for the DNS-validated
@@ -116,11 +116,14 @@ and preserve existing project and wildcard records.
    the scoped deployer lacks ACM creation or API Gateway wildcard domain
    and tag permissions. Full plans also need `apigateway:GET` on the
    encoded wildcard domain and its mapping.
-4. Add a CNAME for an unused disposable project label under `projects`
-   pointing to that target. Verify HTTPS, visitor activation and refresh,
-   identity at `/app`, administrative protection, and lease shutdown. Remove
-   the disposable DNS record and release afterward. Use separate approval
-   before changing how an existing application hostname resolves.
+4. At your DNS provider, point a single `*.<project_domain>` CNAME to that
+   target. Check for explicit project records that override the wildcard.
+   Verify the answers for an unused label and the published application
+   names at authoritative and recursive resolvers. Keep the separate ACM
+   validation record for renewal.
+5. Publish an approved release with visitor access. Verify HTTPS, launch and
+   refresh, application identity at `/app`, and lease shutdown. Publishing and
+   unpublishing control availability through the shared wildcard.
 
 The existing private origin, leases, throttling, watchdog, and recovery paths
 apply to both hostnames. The ACM certificate for the integrated AWS service
@@ -338,8 +341,9 @@ Use a fresh full plan for routine updates or rollbacks. Saved deployment and
 recovery plans describe historical state and may contain sensitive values.
 Keep them private and avoid applying them after the deployment they describe.
 
-Disable access by removing the PHM application CNAME and stop the exact PHM
-instance through the launcher or the approved deployment profile. If cloud
+Unpublish individual releases to close their project URLs. For a stack
+teardown, remove the deployment CNAMEs and stop the exact PHM instance
+through the launcher or the approved deployment profile. If cloud
 provisioning fails, stop it through EC2 while assessing. Review
 `terraform -chdir=infra plan -destroy -var-file=prototype.tfvars -out=destroy.tfplan`.
 Apply that saved destroy plan only after approval, using the original PHM remote state
