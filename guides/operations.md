@@ -230,10 +230,10 @@ anonymous visitor launches are approved. A ready release opens directly.
 A stopped release requires an explicit **Start demo** click. The launcher
 shows recorded startup stages, resumes polling after refresh, and opens
 the app on readiness. A busy host continues serving its current session.
-The environment needs an existing wildcard project-domain mapping and an
-explicit CNAME for your application (for example,
-`hello-docker.projects.example.com`). Obtain the CNAME target from the
-platform operator. Use relative links under `/app` and reviewed
+The environment uses a wildcard project-domain API mapping and one wildcard
+DNS CNAME, such as `*.projects.example.com`. An approved release published
+under the ID `hello-docker` opens at `hello-docker.projects.example.com`.
+The catalog controls visitor access for each hostname. Use relative links under `/app` and reviewed
 `__Host-` cookies with `Secure; HttpOnly; Path=/`, a suitable SameSite
 policy, and host-only scope. Verify the route and cookies over HTTPS.
 [Domain setup](../infra/README.md#enable-public-project-domains)

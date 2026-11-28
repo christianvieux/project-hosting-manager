@@ -874,7 +874,7 @@ function deployment() {
           finally { event.target.disabled = false; }
         }),
         el('label', {}, enableVisitors, 'Allow anonymous visitors to launch this release'),
-        paragraph('Visitor access requires an existing wildcard API mapping and an explicit project DNS record.'),
+        paragraph('Visitor access uses the shared wildcard DNS and API mapping. The release ID determines the project hostname.'),
         el('div', { 'data-publication': '' }, publicationControls())),
       id && contract.runtime.mode === 'native' && panel('Production packaging',
         paragraph('Managed production requires a single Docker service. Prepare a reviewed image and switch the release contract to Docker.')),
