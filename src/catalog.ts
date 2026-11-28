@@ -10,6 +10,9 @@ const relativePath = /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
 type Source = { url: string; commit: string };
+export type NetworkPolicy = { mode: 'isolated' } | {
+  mode: 'outbound'; destinations: { host: string; port: number; srv?: string }[];
+};
 type Runnable = { entry: string; sha256: string; args: string[] };
 type Service = {
   id: string; image?: string; port?: number; containerPort?: number; args?: string[]; memoryMiB: number; health?: { path: string; status: number };
@@ -23,7 +26,7 @@ export type Contract = {
   environment: { required: string[]; secrets: { name: string; parameter: string; local: boolean }[] };
   lifecycle: { idleTimeoutMinutes: number; maxRuntimeMinutes: number; stopSeconds: number };
   routing: { path: string; cookies: string[] };
-  release?: { archiveSha256: string; bytes: number; production?: { manifestSha256: string; settings: Record<string, string> } };
+  release?: { archiveSha256: string; bytes: number; production?: { manifestSha256: string; settings: Record<string, string>; network?: NetworkPolicy; storage?: { persistent: true } } };
 };
 
 function invalid(field: string): never { throw new Error('Invalid contract field: ' + field); }
@@ -116,13 +119,36 @@ export function validateContract(input: unknown): Contract {
   const routing = record(value.routing, ['path', 'cookies'], 'routing');
   const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes', 'production'], 'release');
   if (release && runtime.mode !== 'docker') invalid('release');
-  const production = release?.production === undefined ? undefined : record(release.production, ['manifestSha256', 'settings'], 'release.production');
+  const production = release?.production === undefined ? undefined : record(release.production, ['manifestSha256', 'settings', 'network', 'storage'], 'release.production');
   const settings = production && record(production.settings, required, 'release.production.settings');
   if (settings && (entry || services.length !== 1 || services[0].memoryMiB > 256
       || !/^sha256:[a-f0-9]{64}$/.test(services[0].image!) || routing.path !== '/app'
       || secrets.some(secret => required.includes(secret.name + '_FILE')))) {
     invalid('release.production');
   }
+  const networkField = 'release.production.network';
+  const network = production?.network === undefined ? undefined
+    : record(production.network, ['mode', 'destinations'], networkField);
+  let networkPolicy: NetworkPolicy | undefined;
+  if (network?.mode === 'isolated' && network.destinations === undefined) networkPolicy = { mode: 'isolated' };
+  else if (network?.mode === 'outbound') {
+    const destinations = list(network.destinations, 8, (input, index) => {
+      const field = networkField + '.destinations.' + index;
+      const destination = record(input, ['host', 'port', 'srv'], field);
+      const host = match(destination.host,
+        /^(?=.{4,220}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/, field + '.host');
+      const port = size(destination.port, 1, 65535, field + '.port');
+      const srv = destination.srv === undefined ? undefined : match(destination.srv, /^[a-z][a-z0-9-]{0,30}$/, field + '.srv');
+      if (port === 53 || port === (services[0].containerPort ?? services[0].port)) invalid(field + '.port');
+      return { host, port, ...(srv && { srv }) };
+    }, networkField + '.destinations');
+    if (!destinations.length) invalid(networkField + '.destinations');
+    distinct(destinations.map(({ host }) => host), networkField + '.destinations');
+    networkPolicy = { mode: 'outbound', destinations };
+  } else if (network) invalid(networkField + '.mode');
+  const storageField = 'release.production.storage';
+  const storage = production?.storage === undefined ? undefined : record(production.storage, ['persistent'], storageField);
+  if (storage && storage.persistent !== true) invalid(storageField + '.persistent');
   return {
     version: 1, id, sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
     environment: { required, secrets },
@@ -133,6 +159,7 @@ export function validateContract(input: unknown): Contract {
     ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'release.archiveSha256'),
       bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'release.bytes'),
       ...(settings && { production: { manifestSha256: match(production?.manifestSha256, shaPattern, 'release.production.manifestSha256'),
+        ...(networkPolicy && { network: networkPolicy }), ...(storage && { storage: { persistent: true } }),
         settings: Object.fromEntries(required.map(name =>
         [name, match(settings[name], /^[^\x00-\x1f\x7f]{1,512}$/u, 'release.production.settings.' + name)])) } }) } }),
   };

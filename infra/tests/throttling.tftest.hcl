@@ -27,7 +27,7 @@ variables {
   runtime_boundary_arn = "arn:aws:iam::123456789012:policy/phm/phm-runtime-boundary"
 }
 
-run "quota_and_throttling" {
+run "launch_throttling" {
   command = plan
 
   assert {
@@ -124,10 +124,10 @@ run "managed_runtime_wiring" {
       alltrue([for name in ["proxy", "sweep"] :
       !contains(keys(aws_lambda_function.phm[name].environment[0].variables), "PHM_MANAGED_CATALOG")]) &&
       length([for statement in jsondecode(aws_iam_role_policy.managed_host[0].policy).Statement :
-        statement if statement.Action == "dynamodb:GetItem" &&
+        statement if try(toset(statement.Action) == toset(["dynamodb:GetItem", "dynamodb:PutItem"]), false) &&
       try(statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["host"], false)]) == 1
     )
-    error_message = "Catalog selection belongs to control. The managed host can only read the lease row."
+    error_message = "Catalog selection belongs to control. The managed host reads the host row and records startup progress there."
   }
 }
 

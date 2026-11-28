@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { isIPv4 } from 'node:net';
 import { activationIdentity, releaseIdentity, type Release } from '../runtime/releases.ts';
-import { bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
+import { appHostHeader, bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
 
 export function createReleaseOrigin(release: Release, publicHost: string, backend: number | string,
   activation?: string, ready?: () => Promise<boolean>) {
@@ -17,6 +17,13 @@ export function createReleaseOrigin(release: Release, publicHost: string, backen
   return createServer({ requestTimeout: 5_000, headersTimeout: 2_000 }, async (req, res) => {
     if (req.headers[releaseHeader] !== identity || req.headers.host !== publicHost
         || !req.method || !req.url) {
+      res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end('Application unavailable');
+      return;
+    }
+    const visitorHost = req.headers[appHostHeader];
+    if (visitorHost !== undefined && (typeof visitorHost !== 'string'
+        || !/^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(visitorHost)
+        || !visitorHost.startsWith(release.project + '.'))) {
       res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end('Application unavailable');
       return;
     }
@@ -39,7 +46,7 @@ export function createReleaseOrigin(release: Release, publicHost: string, backen
         chunks.push(chunk);
       }
       const response = await forward({
-        requestContext: { domainName: publicHost, http: { method: req.method } },
+        requestContext: { domainName: visitorHost ?? publicHost, http: { method: req.method } },
         rawPath, rawQueryString: query,
         headers: Object.fromEntries(Object.entries(req.headers).map(([name, value]) =>
           [name, Array.isArray(value) ? value.join(', ') : value])),

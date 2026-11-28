@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { approvedEntry, privateFile, readContract, requireApproval, type Contract } from './catalog.ts';
 import { connectLocalDocker } from './docker.ts';
-import { probeContract as probe, startContractContainer, waitForContract } from './contract-docker.ts';
+import { contractStartupBudgetMs, probeContract as probe, startContractContainer, waitForContract } from './contract-docker.ts';
 import { createLifecyclePolicy } from './lifecycle.ts';
 import { dataDirectory } from './paths.ts';
+import { localDockerReady, saveLocalOperation } from './local-startup.ts';
 
 type Record = Awaited<ReturnType<typeof readContract>>;
 type Operation = 'build' | 'start' | 'status' | 'stop' | 'logs' | 'cleanup' | 'doctor';
@@ -131,6 +132,7 @@ export async function nativeWorker(record: Record, entry: string) {
   const onSignal = () => { stop = true; };
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
+  let expired = false;
   try {
     await waitForContract(() => probe(contract), () => !exited && !stop);
     policy.markReady();
@@ -141,6 +143,7 @@ export async function nativeWorker(record: Record, entry: string) {
       else if (++failed >= 3) throw new Error('Repeated native health check failures.');
       for (let step = 0; step < 10 && !stop && !exited; step++) await pause(150);
     }
+    expired = !stop && !exited && policy.nextDeadline().remainingMs <= 0;
   } catch (error) { write((error as Error).message + '\n'); }
   finally {
     if (child.pid) {
@@ -151,6 +154,7 @@ export async function nativeWorker(record: Record, entry: string) {
     await new Promise<void>(resolve => control.close(() => resolve()));
     await rm(file, { force: true });
     await logging;
+    if (expired) await saveLocalOperation(contract.id, 'stopped');
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
   }
@@ -184,7 +188,7 @@ async function native(record: Record, operation: Operation, settings?: NodeJS.Pr
         env: { ...env, PHM_HOME: dataDirectory(), PHM_CATALOG_DIR: process.env.PHM_CATALOG_DIR } });
     await once(child, 'spawn');
     child.unref();
-    await waitForContract(() => probe(contract));
+    await waitForContract(() => probe(contract), () => child.exitCode === null && child.signalCode === null);
     return 'ready at ' + endpoint(contract) + contract.routing.path;
   } finally { await rm(lock, { recursive: true, force: true }); }
 }
@@ -192,6 +196,53 @@ async function native(record: Record, operation: Operation, settings?: NodeJS.Pr
 export async function portable(record: Record, operation: Operation, {
   settings, consoleLogs = false,
 }: { settings?: NodeJS.ProcessEnv; consoleLogs?: boolean } = {}): Promise<string> {
+  const { contract } = record;
+  const starting = operation === 'start';
+  if (!starting && operation !== 'stop' && operation !== 'cleanup') {
+    return runPortable(record, operation, { settings, consoleLogs });
+  }
+  await saveLocalOperation(contract.id, starting ? 'starting' : 'stopping');
+  const deadline = Date.now() + contractStartupBudgetMs;
+  try {
+    const result = await runPortable(record, operation, { settings, consoleLogs });
+    if (starting) {
+      const dockerLaunch = contract.runtime.mode === 'docker' ? await launchedDocker(contract) : undefined;
+      if (await probe(contract) !== 'ready') {
+        await waitForContract(() => probe(contract), () => Date.now() < deadline);
+      }
+      if (dockerLaunch) {
+        const current = await dockerLaunch.current();
+        if (current !== dockerLaunch.stamp) throw new Error('The Docker runtime changed during the startup readiness check.');
+        await localDockerReady(contract.id, dockerLaunch.id, dockerLaunch.startedAt, true);
+      }
+      await saveLocalOperation(contract.id, 'started');
+      return 'ready at ' + endpoint(contract) + contract.routing.path;
+    }
+    await saveLocalOperation(contract.id, 'stopped');
+    return result;
+  } catch (error) {
+    await saveLocalOperation(contract.id, 'failed');
+    throw error;
+  }
+}
+
+async function launchedDocker(contract: Contract) {
+  const docker = await connectLocalDocker();
+  const name = (contract.runtime.driver ? 'phm-local-' : 'phm-contract-') + contract.id;
+  const label = (contract.runtime.driver ? 'org.phm.local=' : 'io.phm.contract=') + contract.id;
+  const id = (await docker(['ps', '--no-trunc', '--filter', 'name=^/' + name + '$', '--filter', 'label=' + label,
+    '--format', '{{.ID}}'])).trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) return;
+  const current = async () => (await docker(['container', 'inspect', '--format', '{{.State.Status}} {{.State.StartedAt}}', id])).trim();
+  const stamp = await current();
+  const startedAt = stamp.startsWith('running ') ? Date.parse(stamp.slice(8)) : NaN;
+  if (!Number.isFinite(startedAt)) throw new Error('The Docker runtime stopped before the startup readiness check.');
+  return { id, current, stamp, startedAt };
+}
+
+async function runPortable(record: Record, operation: Operation, {
+  settings, consoleLogs,
+}: { settings?: NodeJS.ProcessEnv; consoleLogs: boolean }): Promise<string> {
   const { contract } = record;
   if (operation === 'doctor') {
     if (contract.runtime.driver) await approvedEntry(record);

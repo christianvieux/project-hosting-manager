@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { projectFromHost } from '../infra/runtime/public.ts';
+import { projectFromHost, projectStatus } from '../infra/runtime/public.ts';
 import { loadReleaseCatalog } from '../infra/runtime/releases.ts';
 import { createController, type Lease } from '../infra/runtime/lease.ts';
 
@@ -46,20 +46,22 @@ test('visitor refresh reads persisted state and never replays the start', async 
   let destination = '';
   const startPage = () => {
     const button = { hidden: true, disabled: false, addEventListener: (_: string, click: () => Promise<void>) => { onClick = click; } };
+    const status = { textContent: '' };
+    const controls = { '#launch': button, '#status': status, '#check': { addEventListener() {} }, '#progress': {} };
     let onClick: () => Promise<void>;
     let poll: () => Promise<void>;
     runInNewContext(script, {
-      document: { querySelector: (selector: string) => selector === '#launch' ? button : {}, addEventListener() {} },
+      document: { querySelector: (selector: keyof typeof controls) => controls[selector], addEventListener() {} },
       location: { replace: (path: string) => { destination = path; } },
       setTimeout: (callback: () => Promise<void>) => { poll = callback; },
       clearTimeout() {}, AbortSignal,
       fetch: async (path: string) => {
         requests.push(path);
         if (path === '/__phm/launch') state = 'starting';
-        return { status: 200, json: async () => ({ state }) };
+        return { ok: true, status: path === '/__phm/launch' ? 202 : 200, json: async () => ({ state, stage: 'configuration' }) };
       },
     });
-    return { button, click: () => onClick(), poll: () => poll() };
+    return { button, status, click: () => onClick(), poll: () => poll() };
   };
   const first = startPage();
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -69,8 +71,22 @@ test('visitor refresh reads persisted state and never replays the start', async 
   const refreshed = startPage();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(refreshed.button.hidden, true);
+  assert.match(refreshed.status.textContent, /Preparing application configuration/);
   state = 'online';
   await refreshed.poll();
   assert.equal(destination, '/app');
   assert.equal(requests.filter(path => path === '/__phm/launch').length, 1);
+});
+
+test('visitor reports the current stage and holds retry until the failed lease is released', () => {
+  const entry = loadReleaseCatalog(JSON.stringify({ demo: {
+    public: true, archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
+    cookies: [], maxRuntimeMinutes: 60, idleTimeoutMinutes: 20,
+  } }), true).get('demo')!;
+  const lease: Lease = { phase: 'active', version: 'fixture', day: 0, starts: 1, release: entry.release };
+  assert.deepEqual(projectStatus('demo', entry, lease, true), { project: 'demo', state: 'starting', stage: 'compute' });
+  assert.deepEqual(projectStatus('demo', entry, { ...lease, progress: 'artifact' }, true),
+    { project: 'demo', state: 'starting', stage: 'artifact' });
+  assert.deepEqual(projectStatus('demo', entry, { ...lease, progress: 'failed' }, false),
+    { project: 'demo', state: 'unavailable', reason: 'startup_failed', releasing: true });
 });

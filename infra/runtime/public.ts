@@ -26,9 +26,11 @@ export function projectStatus(project: string, target: ManagedTarget | undefined
   if (lease && lease.phase !== 'idle') {
     if (!matching) return { project, state: 'busy' };
     if (lease.phase === 'stopping') return { project, state: 'stopping' };
-    if (live) return { project, state: lease.lastActivity === undefined ? 'starting' : 'online' };
+    if (live) return lease.lastActivity === undefined
+      ? { project, state: 'starting', stage: lease.progress ?? 'compute' } : { project, state: 'online' };
+    if (lease.progress === 'failed') return { project, state: 'unavailable', reason: 'startup_failed', releasing: true };
     if (lease.lastActivity !== undefined) return { project, state: 'stopping' };
-    return { project, state: 'unavailable', reason: 'startup_failed' };
+    return { project, state: 'unavailable', reason: 'startup_failed', releasing: true };
   }
   if (lease?.failure?.project === project && lease.failure.contractSha256 === contractSha256) {
     return { project, state: 'unavailable', reason: 'startup_failed' };

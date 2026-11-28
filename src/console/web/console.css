@@ -43,6 +43,7 @@ p { margin: .5rem 0; }
 small { display: block; font-size: .84rem; font-weight: 400; }
 code, pre, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; padding: 1rem; border-radius: 8px; background: #eef2f8; font-size: .84rem; }
+.log-output { max-height: 24rem; min-height: 5rem; overflow: auto; margin: 0; }
 .shell { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 100vh; }
 .sidebar {
   position: sticky;

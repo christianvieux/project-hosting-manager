@@ -221,6 +221,20 @@ export function editorForm(draft, callbacks) {
             { type: 'number', min: 1, max: 536870912, requiredWhen: 'with an archive' })),
         isObject(value.release) && toggle('Include managed Docker profile', deploy !== undefined, checked =>
           set('release.production', checked ? { manifestSha256: '', settings: {} } : undefined)),
+        isObject(deploy) && group('Managed networking',
+          help('Isolated is the default. Outbound permits TCP only to the named hosts and ports. Private and host addresses remain blocked.'),
+          toggle('Allow approved outbound connections', deploy.network?.mode === 'outbound', checked =>
+            set('release.production.network', checked ? { mode: 'outbound', destinations: [] } : undefined)),
+          deploy.network?.mode === 'outbound' && list('release.production.network.destinations', 'Destination',
+            'For example, api.example.com on 443. For MongoDB Atlas, use the SRV hostname and port 27017, with mongodb as the DNS service.',
+            'Add destination', () => ({ host: '', port: 443 }), path => line(
+              field(path + '.host', 'Destination DNS name', 'Enter the lowercase hostname without a URL scheme or wildcard.', { placeholder: 'api.example.com' }),
+              field(path + '.port', 'TCP port', 'Enter the destination port. DNS port 53 and the app’s listener port are reserved.',
+                { type: 'number', min: 1, max: 65535, placeholder: '443' }),
+              field(path + '.srv', 'DNS service', 'Leave blank for HTTPS. Enter mongodb for MongoDB SRV discovery.',
+                { optional: true, placeholder: 'mongodb' })), 8)),
+        isObject(deploy) && toggle('Mount persistent data at /var/lib/phm-data', deploy.storage?.persistent === true,
+          checked => set('release.production.storage', checked ? { persistent: true } : undefined)),
         deploy && field('release.production.manifestSha256', 'OCI manifest SHA-256', 'Fingerprint of the image inside the archive. Use 64 lowercase hex characters without a prefix, or calculate it below.', { requiredWhen: 'for AWS publication' }),
         deploy && line((Array.isArray(value.environment?.required) ? value.environment.required : []).filter(name => typeof name === 'string' && /^[A-Z_][A-Z0-9_]*$/.test(name)).map(name =>
           field('release.production.settings.' + name, 'Production value for ' + name, 'Ordinary setting used by the production app. Use 1–512 characters and store credentials as secret references.', { requiredWhen: 'for AWS publication', placeholder: 'demo' }))),

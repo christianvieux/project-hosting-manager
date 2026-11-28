@@ -105,9 +105,8 @@ async function visitor(event, project) {
     }
     if (launch) {
       const result = await controller.activate(entry.release);
-      if (result === 'daily limit') return json(429, { project, state: 'unavailable', reason: 'daily_limit' });
       return json(result === 'accepted' ? 202 : 409,
-        { project, state: result === 'accepted' ? 'starting' : 'busy' });
+        { project, state: result === 'accepted' ? 'starting' : 'busy', ...(result === 'accepted' && { stage: 'compute' }) });
     }
     const status = describeProject(project, entry, await store.read());
     if (path !== '/') return json(200, status);
@@ -159,9 +158,6 @@ export async function control(event) {
       const target = chooseRelease(project === undefined || project === legacyProject ? releases : await currentCatalog(), project);
       if (!target) return json(404, { code: 'APPLICATION_UNAVAILABLE', error: 'application unavailable' });
       const result = await controller.activate(target.release);
-      if (result === 'daily limit') {
-        return json(429, { code: 'DAILY_START_LIMIT', error: 'Daily startup limit reached. Try again after midnight UTC.' });
-      }
       return json(result === 'accepted' ? 202 : 409, { state: result });
     }
     return json(404, { error: 'not found' });
@@ -225,7 +221,7 @@ export async function proxy(event) {
     }
     const origin = target.origin && {
       ...target.origin, identity: activationIdentity(target.origin.identity, lease.activation),
-      ...(project && { originHost: PROJECT_HOST }),
+      ...(project && { originHost: PROJECT_HOST, appHost: event.requestContext.domainName }),
     };
     const port = target.release?.contractSha256 ? managedOriginPort : 8080;
     if (scheduled || status) {

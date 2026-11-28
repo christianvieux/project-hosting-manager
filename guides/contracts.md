@@ -66,6 +66,33 @@ and `NPM_` prefixes and the names `PATH`, `HOME`, `PORT`, `HOST`, `ENV`,
 | `release.production.manifestSha256` | With production | Digest of the single Linux amd64 OCI manifest, without `sha256:`. |
 | `release.production.settings` | With production | Object with exactly the names declared in `environment.required`. Each value is a nonempty ordinary string of at most 512 characters and contains no control characters. Use `{}` if unused. |
 
+The optional `release.production.network` defaults to `{"mode":"isolated"}`.
+For outbound TCP, declare up to eight distinct, exact DNS names and each
+approved port. Ports 53 and the application listener are reserved. HTTPS
+keeps the original hostname for TLS verification. For MongoDB SRV discovery,
+set `srv` to the TCP service label, normally `mongodb`. PHM checks that all
+members remain in the seed's parent DNS domain and use the approved port.
+
+```json
+{
+  "mode": "outbound",
+  "destinations": [
+    {"host": "api.example.com", "port": 443},
+    {"host": "cluster.example.net", "port": 27017, "srv": "mongodb"}
+  ]
+}
+```
+
+Managed outbound uses TCP and public IPv4 upstreams. The in-container
+resolver only answers approved names and discovery records. The host
+refreshes the upstream addresses during the lease. The app must validate
+TLS certificates and use hostnames for approved services.
+
+Set `release.production.storage` to `{"persistent":true}` to mount the
+application's own writable directory at `/var/lib/phm-data`. The app runs as
+UID/GID 1000. Keep initialization and migration in the reviewed container.
+Local drivers keep their existing configuration.
+
 Visitor access is a catalog option selected at publication, using
 `publish --public` or the Console checkbox. An existing compatibility
 registry block takes precedence. Within one managed catalog, cookie names

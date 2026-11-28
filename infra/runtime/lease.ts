@@ -6,11 +6,12 @@ const minute = 60_000;
 export const bootLimit = 5 * minute;
 const limits = { idleTimeoutMinutes: 20, maxRuntimeMinutes: 60 };
 const stopGrace = minute;
-export const dailyStarts = 2;
 export const leaseLimits = (lease: Lease) => ({
   idleTimeoutMinutes: lease.release?.idleTimeoutMinutes ?? limits.idleTimeoutMinutes,
   maxRuntimeMinutes: lease.release?.maxRuntimeMinutes ?? limits.maxRuntimeMinutes,
 });
+
+export type StartupStage = 'contract' | 'artifact' | 'configuration' | 'startup' | 'readiness' | 'failed';
 
 export type Lease = {
   version: string;
@@ -23,6 +24,7 @@ export type Lease = {
   failure?: { project: string; contractSha256: string };
   release?: Release;
   activation?: string;
+  progress?: StartupStage;
 };
 
 export interface LeaseStore {
@@ -39,7 +41,7 @@ type Compute = {
 export function isLive(lease: Lease | undefined, now: number): lease is Lease & { startedAt: number } {
   return lease?.phase === 'active' && lease.startedAt !== undefined
     && lifecycleDeadline(leaseLimits(lease), lease.startedAt, lease.lastActivity, now).remainingMs > 0
-    && (lease.lastActivity !== undefined || now < lease.startedAt + bootLimit);
+    && lease.progress !== 'failed' && (lease.lastActivity !== undefined || now < lease.startedAt + bootLimit);
 }
 
 type LifecycleEvent = { event: string; reason?: string; starts?: number; day?: number };
@@ -55,7 +57,7 @@ export function createController(
     if ((!previous || previous.phase === 'idle') && state === 'stopped') return;
     // Renew the fence before submitting a stop, even on a retry for a late-running instance.
     const release = previous?.release;
-    const failure = reason === 'startup_timeout' && release?.contractSha256
+    const failure = (reason === 'startup_timeout' || reason === 'application_failed') && release?.contractSha256
       ? { project: release.project, contractSha256: release.contractSha256 } : previous?.failure;
     const locked = await store.replace(previous, {
       phase: 'stopping', version: randomUUID(), day: previous?.day ?? 0,
@@ -71,13 +73,12 @@ export function createController(
   }
 
   return {
-    async activate(release?: Release): Promise<'accepted' | 'busy' | 'daily limit'> {
+    async activate(release?: Release): Promise<'accepted' | 'busy'> {
       const previous = await store.read();
       if ((previous && previous.phase !== 'idle') || await compute.state() !== 'stopped') return 'busy';
       const at = now();
       const day = Math.floor(at / (24 * 60 * minute));
       const starts = previous?.day === day ? previous.starts : 0;
-      if (starts >= dailyStarts) return 'daily limit';
       const version = randomUUID();
       const accepted = await store.replace(previous, {
         phase: 'active', version, day, starts: starts + 1, startedAt: at,
@@ -119,7 +120,7 @@ export function createController(
       }
       let reason = previous?.phase === 'stopping' ? 'stop_retry' : 'unleased_host';
       if (previous?.phase === 'active' && previous.startedAt !== undefined) {
-        reason = previous.lastActivity === undefined ? 'startup_timeout'
+        reason = previous.progress === 'failed' ? 'application_failed' : previous.lastActivity === undefined ? 'startup_timeout'
           : lifecycleDeadline(leaseLimits(previous), previous.startedAt, previous.lastActivity, at).reason.replaceAll(' ', '_');
       }
       await stop(previous, state, reason);

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chown, mkdir, mkdtemp, open, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { chown, mkdir, mkdtemp, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -12,9 +13,12 @@ import { connectLocalDocker, type DockerCommand } from '../../src/docker.ts';
 import { dataDirectory } from '../../src/paths.ts';
 import { awsJson, readRuntimeRow } from '../../src/publication.ts';
 import { validSecret } from '../../src/secrets.ts';
-import { isLive, isSameActivation, type Lease } from '../runtime/lease.ts';
+import { isLive, isSameActivation, type Lease, type StartupStage } from '../runtime/lease.ts';
 import { activationPattern, managedOriginPort, managedRelease } from '../runtime/releases.ts';
 import { createReleaseOrigin } from './release-origin.ts';
+import { openContainerNetwork } from './container-network.ts';
+import { cleanupOutbound, prepareOutbound } from './outbound.ts';
+import { persistentMount } from './storage.ts';
 import { verifyProductionArchive } from './production-archive.ts';
 
 const name = 'phm-managed';
@@ -43,6 +47,7 @@ async function cleanup(docker: DockerCommand, marker: string) {
       if (await findContainer(docker)) throw error;
     });
   }
+  await cleanupOutbound(docker);
   const tag = await readFile(marker, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -75,17 +80,8 @@ async function secretEnvironment(contract: Contract, work: string, signal: Abort
 }
 
 async function startBridge(docker: DockerCommand, id: string, work: string, port: number, signal: AbortSignal) {
-  const containerPid = async () => Number((await docker(['container', 'inspect', '--format', '{{.State.Pid}}', id], signal)).trim());
-  const pid = await containerPid();
-  if (!Number.isSafeInteger(pid) || pid < 2) throw new Error('Managed container has no running process.');
-  const namespace = await open('/proc/' + pid + '/ns/net', 'r');
+  const namespace = await openContainerNetwork(docker, id, signal);
   try {
-    const [own, destination, group] = await Promise.all([
-      stat('/proc/self/ns/net'), namespace.stat(), readFile('/proc/' + pid + '/cgroup', 'utf8'),
-    ]);
-    if (own.ino === destination.ino || !group.includes(id) || await containerPid() !== pid) {
-      throw new Error('Could not identify the managed container network namespace.');
-    }
     const socket = join(work, 'app.sock');
     const child = spawn('/usr/bin/nsenter', ['--net=/proc/self/fd/3', '--', process.execPath,
       fileURLToPath(new URL('./loopback-bridge.ts', import.meta.url)), socket, String(port)],
@@ -99,7 +95,19 @@ async function startBridge(docker: DockerCommand, id: string, work: string, port
   } finally { await namespace.close(); }
 }
 
-async function runActivation(lease: Lease, docker: DockerCommand, marker: string, runtime: string, signal: AbortSignal) {
+async function recordStage(lease: Lease, progress: StartupStage) {
+  const { table, item } = await readRuntimeRow('host');
+  const current = item ? JSON.parse(item.lease.S) : undefined;
+  if (!isSameActivation(current, lease, Date.now())) return;
+  const version = randomUUID();
+  await awsJson(['dynamodb', 'put-item', '--table-name', table,
+    '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: version },
+      lease: { S: JSON.stringify({ ...current, version, progress }) } }),
+    '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
+    '--expression-attribute-values', JSON.stringify({ ':v': { S: item.version.S } })], 3000);
+}
+
+async function runActivation(lease: Lease, docker: DockerCommand, marker: string, state: string, runtime: string, signal: AbortSignal) {
   const target = managedRelease(lease.release);
   if (!target?.release.contractSha256 || !lease.activation || !activationPattern.test(lease.activation)) {
     throw new Error('Invalid managed activation.');
@@ -108,11 +116,16 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
   const work = await mkdtemp(join(runtime, 'lease-'));
   let stage = 'contract';
   let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
+  let outbound: Awaited<ReturnType<typeof prepareOutbound>> | undefined;
   let origin: ReturnType<typeof createReleaseOrigin> | undefined;
   let live = false;
   let stopSeconds = 10;
   const sameLease = async () => !signal.aborted && isSameActivation(await readLease(), lease, Date.now());
+  const progress = (value: StartupStage) => recordStage(lease, value).catch(() => {
+    console.warn('Could not record managed startup progress: ' + value);
+  });
   try {
+    await progress('contract');
     const contract = await readS3Contract(target.release.contractSha256);
     stopSeconds = contract.lifecycle.stopSeconds;
     const artifact = productionRelease(contract);
@@ -123,6 +136,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
       throw new Error('Published contract differs from the activation lease.');
     }
     stage = 'artifact';
+    await progress('artifact');
     const archive = await cacheArtifact(contract);
     const { tag, imageIds } = await verifyProductionArchive(archive, contract);
     const diskRoot = (await docker(['info', '--format', '{{.DockerRootDir}}'])).trim();
@@ -138,21 +152,29 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     const image = await findImage(docker, tag);
     if (!imageIds.includes(image)) throw new Error('Loaded image differs from the contract.');
     stage = 'configuration';
+    await progress('configuration');
     const secrets = await secretEnvironment(contract, work, signal);
+    const network = artifact.production.network;
+    if (network?.mode === 'outbound') outbound = await prepareOutbound(docker, image, work, network, signal);
+    const storage = artifact.production.storage && await persistentMount(state, contract.id);
     if (!await sameLease()) return;
     stage = 'startup';
+    await progress('startup');
     const id = await startContractContainer(docker, contract, {
-      name, label, network: ['--network', 'none'], mount: secrets.mount, logs: !secrets.mount, signal, image,
+      name, label, network: outbound?.network ?? ['--network', 'none'],
+      mounts: [secrets.mount, storage, outbound?.mount].filter((mount): mount is string => Boolean(mount)),
+      logs: !secrets.mount, signal, image,
       environment: [...Object.entries(artifact.production.settings).map(([name, value]) => name + '=' + value), ...secrets.keys],
     });
     const service = contract.services[0];
     bridge = await startBridge(docker, id, work, service.containerPort ?? service.port!, signal);
+    await progress('readiness');
     const readiness = () => probeContract(contract, bridge!.socket, signal);
-    await waitForContract(readiness, () => !signal.aborted && bridge!.alive());
+    await waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true));
     if (!await sameLease()) return;
     stage = 'origin';
     origin = createReleaseOrigin(release, process.env.PHM_PUBLIC_HOST ?? '', bridge.socket, lease.activation,
-      async () => live && await readiness() === 'ready');
+      async () => live && (outbound?.alive() ?? true) && await readiness() === 'ready');
     origin.listen(managedOriginPort, process.env.PHM_PRIVATE_IP);
     await once(origin, 'listening');
     live = true;
@@ -160,6 +182,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     stage = 'monitor';
     let failed = 0;
     while (await sameLease()) {
+      if (outbound && !outbound.alive()) throw new Error('Managed network policy unavailable.');
       if (await readiness() === 'ready') failed = 0;
       else if (++failed >= 3) throw new Error('Repeated application health check failure.');
       await pause(2500, undefined, { signal });
@@ -168,6 +191,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     if (!signal.aborted) {
       const detail = (stage === 'contract' || stage === 'artifact') && error instanceof Error ? ' (' + error.message + ')' : '';
       console.error('Managed application failed at ' + stage + ': ' + release.project + detail);
+      await progress('failed');
     }
   } finally {
     live = false;
@@ -176,6 +200,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
       origin!.closeAllConnections();
     });
     await bridge?.stop();
+    await outbound?.stop();
     try {
       const id = await findContainer(docker);
       if (id) await docker(['container', 'stop', '--time', String(stopSeconds), id]).catch(() => {});
@@ -214,7 +239,7 @@ async function main() {
     const lease = await readLease();
     if (isLive(lease, Date.now()) && lease.release?.contractSha256 && lease.activation !== activation) {
       activation = lease.activation;
-      await runActivation(lease, docker, marker, runtime, controller.signal);
+      await runActivation(lease, docker, marker, state, runtime, controller.signal);
     }
     await pause(2500, undefined, { signal: controller.signal }).catch(() => {});
   }

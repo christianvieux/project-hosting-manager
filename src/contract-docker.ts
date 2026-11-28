@@ -33,8 +33,8 @@ export async function waitForContract(readiness: () => Promise<string>, alive: (
 }
 
 export async function startContractContainer(docker: DockerCommand, contract: Contract,
-  { name, label, network, environment, mount, logs = true, allowConsoleLogs = false, signal, image = contract.services[0].image! }: {
-    name: string; label: string; network: string[]; environment: string[]; mount?: string; logs?: boolean; allowConsoleLogs?: boolean;
+  { name, label, network, environment, mounts = [], logs = true, allowConsoleLogs = false, signal, image = contract.services[0].image! }: {
+    name: string; label: string; network: string[]; environment: string[]; mounts?: string[]; logs?: boolean; allowConsoleLogs?: boolean;
     signal?: AbortSignal; image?: string;
   }) {
   const service = contract.services[0];
@@ -49,7 +49,7 @@ export async function startContractContainer(docker: DockerCommand, contract: Co
     '--pids-limit', '96', '--memory', service.memoryMiB + 'm', '--cpus', '0.5',
     ...(logs ? ['--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1'] : ['--log-driver', 'none']),
     ...network, '--env', 'PORT=' + port, ...environment.flatMap(key => ['--env', key]),
-    ...(mount ? ['--mount', mount] : []),
+    ...mounts.flatMap(mount => ['--mount', mount]),
     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m', metadata.Id, ...(service.args ?? [])], signal)).trim();
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Docker did not return a container identity.');
   return id;

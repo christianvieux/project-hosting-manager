@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { dataDirectory } from '../paths.ts';
 
 import { OperationError as ConsoleError } from '../command.ts';
@@ -31,20 +30,18 @@ export async function workspacePath(member: string) {
   return path;
 }
 
-export async function atomicFile(path: string, bytes: string | Buffer) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = join(dirname(path), '.console-' + randomUUID());
-  try {
-    await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
+export { atomicFile } from '../local-startup.ts';
 
 export function message(error: unknown): string {
   if (error instanceof ConsoleError) return error.message;
   const detail = error instanceof Error ? error.message : '';
+  if (detail === 'QuoteFolio did not become ready. Verify Atlas access and the dedicated database credential.'
+      || detail === 'QuoteFolio requires the dedicated Atlas URI, a signing secret, and the exact loopback origin.'
+      || detail === 'Stop the existing QuoteFolio container before starting the reviewed image.'
+      || detail === 'Recipe did not become ready. Verify Atlas access and the dedicated database credential.'
+      || detail === 'Recipe requires the dedicated Atlas URI, a signing secret, and the exact loopback origin.'
+      || detail === 'The Docker runtime changed during the startup readiness check.'
+      || detail === 'The Docker runtime stopped before the startup readiness check.') return detail;
   if (/^(?:docker failed|Docker is unavailable|Local PHM requires Docker|Docker .+ timed out)/.test(detail)) {
     return /No such image|unable to find image/i.test(detail)
       ? 'The pinned image is unavailable. Build or load the reviewed image before starting.'

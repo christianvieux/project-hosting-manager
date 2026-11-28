@@ -4,7 +4,7 @@ import { CommandError, OperationError, runCommand } from './command.ts';
 import { idPattern, shaPattern } from './catalog.ts';
 import { readRuntimeRow } from './publication.ts';
 import { lifecycleDeadline } from './lifecycle.ts';
-import { bootLimit, dailyStarts, isLive, leaseLimits, type Lease } from '../infra/runtime/lease.ts';
+import { bootLimit, isLive, leaseLimits, type Lease } from '../infra/runtime/lease.ts';
 import { catalogKey, legacyProject, loadReleaseCatalog } from '../infra/runtime/releases.ts';
 export type ProductionSettings = {
   profile: string; table: string; instance: string; launcher: string; projectDomain: string;
@@ -41,7 +41,7 @@ export async function checkedAws(args: string[]) {
 }
 
 function viewLease(raw: string | undefined, now: number) {
-  if (raw === undefined) return { phase: 'idle', used: 0, remaining: dailyStarts, ready: false };
+  if (raw === undefined) return { phase: 'idle', ready: false };
   const lease: Lease = JSON.parse(raw);
   if (!['idle', 'active', 'stopping'].includes(lease.phase) || !Number.isSafeInteger(lease.day)
       || !Number.isSafeInteger(lease.starts) || lease.starts < 0) throw new Error('Invalid lease.');
@@ -49,37 +49,20 @@ function viewLease(raw: string | undefined, now: number) {
   if (timestamps.some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) {
     throw new Error('Invalid lease timestamps.');
   }
-  const used = lease.day === Math.floor(now / 86_400_000) ? lease.starts : 0;
   const deadline = lease.startedAt === undefined ? undefined
     : Math.min(now + lifecycleDeadline(leaseLimits(lease), lease.startedAt, lease.lastActivity, now).remainingMs,
       lease.lastActivity === undefined ? lease.startedAt + bootLimit : Infinity);
   return {
-    phase: lease.phase, used, remaining: Math.max(0, dailyStarts - used),
+    phase: lease.phase,
     project: lease.phase === 'idle' ? undefined : lease.release && idPattern.test(lease.release.project)
       ? lease.release.project : legacyProject,
     fingerprint: lease.release?.contractSha256 && shaPattern.test(lease.release.contractSha256)
       ? lease.release.contractSha256 : undefined,
     startedAt: lease.startedAt, lastActivity: lease.lastActivity,
     deadline: lease.releaseAfter ?? deadline, ready: isLive(lease, now) && lease.lastActivity !== undefined,
+    stage: lease.phase === 'active' && lease.lastActivity === undefined ? lease.progress ?? 'compute' : undefined,
     failure: lease.failure?.project && idPattern.test(lease.failure.project) ? lease.failure.project : undefined,
   };
-}
-
-async function dailyLimit(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) return false;
-  const chunks: Buffer[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return JSON.parse(Buffer.concat(chunks).toString()).code === 'DAILY_START_LIMIT';
-      length += value.length;
-      if (length > 8192) return false;
-      chunks.push(Buffer.from(value));
-    }
-  } catch { return false; }
-  finally { await reader.cancel().catch(() => {}); }
 }
 
 export function production(settings: ProductionSettings, trustedLauncher: string, run = checkedAws, request = fetch) {
@@ -166,13 +149,9 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
       headers: { origin, 'x-phm-activation': token, ...(id && { 'x-phm-project': id }) },
     }).catch(() => { throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.'); });
-    if (response.status === 429) {
-      const message = await dailyLimit(response)
-        ? 'The daily startup limit was reached. The allowance resets at midnight UTC.'
-        : 'The launcher is throttling requests. Wait briefly and check production status before retrying.';
-      throw new OperationError(429, message);
-    }
     await response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new OperationError(429,
+      'The launcher is throttling requests. Wait briefly and check production status before retrying.');
     if (response.status === 202) return operation === 'start' ? 'Activation accepted. Refresh production to check readiness.'
       : 'Shutdown accepted. Refresh production to confirm the host stopped.';
     if (response.status === 409) throw new OperationError(409, 'The production host is busy. Check the active lease.');

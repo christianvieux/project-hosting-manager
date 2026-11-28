@@ -11,6 +11,7 @@ import { validSecret } from '../secrets.ts';
 import { readArchiveMetadata } from '../../infra/host/verify-release.ts';
 import { checkExpandedArchive, verifyProductionArchive } from '../../infra/host/production-archive.ts';
 import { atomicFile, ConsoleError, input, message, object, workspacePath } from './files.ts';
+import { environmentReport, quoteFolioDriver } from './environment.ts';
 
 const digest = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 const missing = (error: NodeJS.ErrnoException) => {
@@ -120,6 +121,11 @@ export async function inspect(id: string) {
     history: history.filter(hash => hash !== record.fingerprint).sort(),
     removalBlock: await removalBlock(id).catch(() => 'Inspect the compatibility registry before removing this application.'),
     localSettings: await settings(record.contract) };
+}
+
+export async function inspectEnvironment(id: string, parameterState?: Parameters<typeof environmentReport>[3]) {
+  const { contract } = await current(id);
+  return environmentReport(contract, await settings(contract), process.env, parameterState);
 }
 
 export async function unregister(id: string, fingerprint: string | undefined, assertUnpublished: (id: string) => Promise<void>) {
@@ -277,6 +283,7 @@ export async function archiveMetadata(value: unknown, candidate: unknown) {
 }
 
 export function localLogRestriction(contract: Contract) {
+  if (quoteFolioDriver(contract)) return;
   if (contract.runtime.mode === 'docker' && contract.runtime.driver) {
     return 'This reviewed Docker driver handles its own logs. Use its local operator diagnostics to view them.';
   }
@@ -296,6 +303,10 @@ export async function runLocal(record: RecordEntry, operation: Parameters<typeof
   }
   const restriction = operation === 'logs' && localLogRestriction(contract);
   if (restriction) throw new ConsoleError(403, restriction);
+  if (operation === 'logs' && quoteFolioDriver(contract)) {
+    const { quoteFolioLogs } = await import('./runtime.ts');
+    return quoteFolioLogs(record);
+  }
   return portable(record, operation, { settings: await settings(contract), consoleLogs: true });
 }
 

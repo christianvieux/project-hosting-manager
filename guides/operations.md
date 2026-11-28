@@ -46,6 +46,24 @@ To update, save the revised contract in the ignored workspace and run
 the new fingerprint before starting it. Retain a copy of prior approved
 JSON and any associated archive to roll back.
 
+### Review an upstream update
+
+Keep each source repository and intended branch in private application notes.
+For applications with separate frontend and backend repositories, record and
+check both branches independently. Use a separate review checkout or a bare
+Git cache in the ignored workspace. Fetch the exact branch and compare the
+fetched commit with the approved source pin. Review both the commit history
+and the resulting diff before updating any pin, file allowlist, dependency
+lock, or packaging overlay.
+
+Rebuild the reviewed package, record the exact source and image digests in
+the contract, and validate and approve the saved bytes. Verify readiness and
+the application’s workflows locally, including a restart against existing
+data. Retain the previous approved contract and artifact for rollback.
+Publish the new immutable release only when deployment is authorized.
+Start and production activation use the approved release without fetching
+branch heads or rebuilding packages.
+
 ## Publish a managed application
 
 Production requires an installed PHM control plane and managed runtime.
@@ -92,8 +110,10 @@ Remove the `sha256:` prefix from the manifest digest. Set the exact
 non-secret settings declared by `environment.required`. For credentials,
 declare SecureString references and arrange exact-name host access. Each
 secret is supplied in a read-only runtime file, with its path in
-`<NAME>_FILE`. If the app needs an external database, network, or durable
-storage, review that setup with the application operator before publication.
+`<NAME>_FILE`. Configure outbound and storage in the managed production profile
+when the app needs them. Use exact names and ports, a least-privilege
+database user, and TLS validation. Review public browsing, authentication,
+and asset permissions before enabling visitor access.
 [Docker archive export](https://docs.docker.com/reference/cli/docker/image/save/)
 
 ### Register, approve, and test
@@ -152,11 +172,10 @@ npm run phm -- activate "$id"
 npm run phm -- production-status
 ```
 
-Activation submits a start request that can consume the UTC quota and
-start billable capacity. Wait for the lease to report readiness, then
-exercise `/app` on the launcher. The launcher's status view is also
-available to the operator. A busy host is already reserved. The allowance
-resets at midnight UTC.
+Activation starts billable capacity when the shared host is free. Wait for
+readiness, then open the published visitor URL or the applicable operator
+`/app` route. Wait for a busy lease to clear before trying again. API Gateway
+throttles requests and PHM permits repeated sessions throughout the day.
 
 ```sh
 npm run phm -- production-stop
@@ -207,7 +226,10 @@ are outside this workflow.
 ## Enable visitor access for a release
 
 Publish with `npm run phm -- publish "$id" "$archive" --public` only when
-anonymous visitor launches are approved. This uses the same start quota.
+anonymous visitor launches are approved. A ready release opens directly.
+A stopped release requires an explicit **Start demo** click. The launcher
+shows recorded startup stages, resumes polling after refresh, and opens
+the app on readiness. A busy host continues serving its current session.
 The environment needs an existing wildcard project-domain mapping and an
 explicit CNAME for your application (for example,
 `hello-docker.projects.example.com`). Obtain the CNAME target from the
@@ -215,6 +237,17 @@ platform operator. Use relative links under `/app` and reviewed
 `__Host-` cookies with `Secure; HttpOnly; Path=/`, a suitable SameSite
 policy, and host-only scope. Verify the route and cookies over HTTPS.
 [Domain setup](../infra/README.md#enable-public-project-domains)
+
+## Preserve application data
+
+An opted-in app's directory is under `persistent/<id>` in the managed host's
+state directory. Back up the database with the application's supported
+backup method while preserving the original. Provision any initial data
+as UID/GID 1000 with owner-only permissions. Apply migrations and seed
+missing data idempotently inside the reviewed container. Verify integrity
+and exercise a container restart and EC2 stop/start before relying on
+persistence. Back up the volume or export application data separately for
+recovery from volume loss.
 
 ## Manage a production secret
 
