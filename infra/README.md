@@ -71,8 +71,9 @@ probe. A scheduled probe cannot extend idle time or reopen a stopped session.
 Sweeps reconcile unexpected EC2 stops after readiness.
 The host is configured to request a local poweroff after 65 minutes, even
 if the controller is unavailable. EC2 CPU credits are in Standard mode. The three functions share
-the account's ten regional Lambda executions. API Gateway targets 2 requests/s
-with burst 4 on each app route, 1 request/s with burst 2 for launcher/status,
+the account's ten regional Lambda executions. API Gateway targets 8 requests/s
+with burst 10 on each app route for page, asset, and API requests. It targets
+1 request/s with burst 2 for launcher/status,
 and 0.1 requests/s with burst 1 for start and stop. The launcher asks the
 operator to wait on API throttling. POST retries remain an operator decision.
 These are best-effort limits. Public traffic can exhaust shared Lambda capacity and
