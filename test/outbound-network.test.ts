@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { networkResolver, publicAddress } from '../infra/host/network-policy.ts';
+import { writeOutboundResolver } from '../infra/host/outbound.ts';
+
+test('the managed resolver stays readable by the container under a private service umask', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'phm-resolver-'));
+  const original = process.umask(0o077);
+  try {
+    const file = await writeOutboundResolver(directory);
+    assert.equal((await stat(file)).mode & 0o777, 0o444);
+  } finally {
+    process.umask(original);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('rejects private, metadata, IPv6 and host addresses even if DNS returns them', () => {
   const denied = new Set(['8.8.4.4']);
