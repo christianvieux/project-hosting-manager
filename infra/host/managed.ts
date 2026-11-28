@@ -104,7 +104,7 @@ async function recordStage(lease: Lease, progress: StartupStage) {
     '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: version },
       lease: { S: JSON.stringify({ ...current, version, progress }) } }),
     '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
-    '--expression-attribute-values', JSON.stringify({ ':v': { S: item.version.S } })], 3000);
+    '--expression-attribute-values', JSON.stringify({ ':v': { S: item.version.S } })], 12_000);
 }
 
 async function runActivation(lease: Lease, docker: DockerCommand, marker: string, state: string, runtime: string, signal: AbortSignal) {

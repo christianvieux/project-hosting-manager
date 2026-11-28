@@ -10,6 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { waitForContract } from '../src/contract-docker.ts';
 import { activationIdentity, managedOriginPort, releaseIdentity } from '../infra/runtime/releases.ts';
 import { releaseHeader } from '../infra/runtime/routing.ts';
 
@@ -254,4 +255,10 @@ test('a disposable Docker release publishes and serves through the packaged prod
   await phm('publish', id, archive);
   assert.equal(JSON.parse(JSON.parse(await readFile(join(cloud, 'catalog.json'), 'utf8')).catalog.S)[id].contractSha256,
     release.contractSha256);
+});
+
+test('fast connection refusals leave time for a slow service to become ready', async () => {
+  let attempts = 0;
+  await waitForContract(async () => ++attempts > 30 ? 'ready' : 'health endpoint unreachable');
+  assert.equal(attempts, 31);
 });
