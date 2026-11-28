@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { chmod, writeFile } from 'node:fs/promises';
 import { createConnection, isIPv4, Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,14 @@ import { networkResolver } from './network-policy.ts';
 const name = 'phm-managed-network';
 const label = 'io.phm.runtime=network';
 const relay = fileURLToPath(new URL('./network-relay.ts', import.meta.url));
+
+export async function writeOutboundResolver(work: string) {
+  const path = join(work, 'resolv.conf');
+  await writeFile(path, 'nameserver 127.0.0.53\noptions timeout:2 attempts:2\n', { flag: 'wx', mode: 0o600 });
+  // The managed service has a private umask. The container needs to read this bind mount as UID 1000.
+  await chmod(path, 0o444);
+  return path;
+}
 
 export async function cleanupOutbound(docker: DockerCommand) {
   const id = (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + name + '$',
@@ -118,8 +126,7 @@ export async function prepareOutbound(docker: DockerCommand, image: string, work
     await refreshing;
   }
   try {
-    const resolv = join(work, 'resolv.conf');
-    await writeFile(resolv, 'nameserver 127.0.0.53\noptions timeout:2 attempts:2\n', { mode: 0o644 });
+    const resolv = await writeOutboundResolver(work);
     await install(initial);
     refreshing = (async () => {
       while (!operation.aborted) {
