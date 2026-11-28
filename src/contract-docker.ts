@@ -4,9 +4,8 @@ import type { Contract } from './catalog.ts';
 import type { DockerCommand } from './docker.ts';
 
 const probeTimeoutMs = 1200;
-const startupAttempts = 30;
 const startupIntervalMs = 300;
-export const contractStartupBudgetMs = startupAttempts * (probeTimeoutMs + startupIntervalMs);
+export const contractStartupBudgetMs = 45_000;
 
 export async function probeContract(contract: Contract, socketPath?: string, signal?: AbortSignal) {
   const { port, health } = contract.services[0];
@@ -25,9 +24,10 @@ export async function probeContract(contract: Contract, socketPath?: string, sig
 }
 
 export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true) {
-  for (let attempt = 0; attempt < startupAttempts && await alive(); attempt++) {
+  const deadline = performance.now() + contractStartupBudgetMs;
+  while (performance.now() < deadline && await alive()) {
     if (await readiness() === 'ready' && await alive()) return;
-    await pause(startupIntervalMs);
+    await pause(Math.min(startupIntervalMs, Math.max(0, deadline - performance.now())));
   }
   throw new Error('Application failed its startup health check.');
 }
