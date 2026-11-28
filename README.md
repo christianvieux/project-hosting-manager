@@ -42,11 +42,10 @@ Use the app’s **Diagnostics** to see the health check and available logs.
 | AWS production | AWS CLI v2, a deployed PHM stack, an authorized profile, and one reviewed Linux x86-64 Docker image. The guide covers stack setup separately. |
 | Anonymous visitor launch | The managed catalog, an HTTPS project domain mapping, and an explicitly public release. |
 
-Managed production is for self-contained HTTP apps. It provides one shared
-host, a private container network, and bounded HTTP forwarding through
-`/app`. Databases, durable application data, outbound networking, DNS, and
-streaming workloads require separate infrastructure or a different runtime
-design. [Architecture](guides/architecture.md)
+Managed production runs one reviewed HTTP application at a time. It provides
+private ingress and bounded HTTP forwarding through `/app`. Containers are
+isolated by default. A release can opt into specific outbound TCP endpoints
+and a private data directory on the host's encrypted disk. [Architecture](guides/architecture.md)
 
 ## Connect to AWS
 
@@ -92,11 +91,10 @@ in owner-only local files or AWS Parameter Store SecureStrings.
 
 ## How PHM limits cost
 
-The production host runs only during a lease. PHM allows one active lease and
-two starts per UTC day, stops idle or expired sessions, and has an independent
-host shutdown timer. The stopped host retains chargeable storage. The reference
-deployment targets about **$3 per month under light use**, subject to regional
-prices and traffic. [Cost model](infra/README.md#cost-estimate)
+PHM allows one active lease and throttles start requests. The host stops after
+20 minutes of application inactivity or at the session deadline. An independent
+host shutdown timer provides a second safeguard. Frequency of use, traffic,
+regional prices, and retained storage determine the bill. [Cost model](infra/README.md#cost-estimate)
 
 For startup problems, begin with the Console's **Diagnostics** view or
 `npm run phm -- doctor <id>`. For development and verification commands,

@@ -58,17 +58,27 @@ connection settings.
 check. **Ready** means the configured endpoint returned the expected HTTP
 status. A later health failure is **Unhealthy**. A startup timeout or failed
 process is **Failed**. **Stopping** and **Stopped** describe shutdown.
-Use **Check health** to refresh the result and check its timestamp.
+PHM retains readiness for the exact local Docker launch across browser and
+Console refreshes. A replacement container must pass its own check. Use
+**Check health** to refresh the result and check its timestamp.
 
 Open an app's **Diagnostics** from its details to see the configured
 health route, current state, latest result, and available operation links.
-For runtimes with restricted logs, the Console displays the appropriate
-local operator command. Docker removes some runtime logs when a container
-exits.
+The **Dependencies** section identifies the evidence for each reported
+dependency, including cases where the application's readiness check itself
+runs a database query or ping.
+
+The log viewer can refresh a bounded tail, filter it by text, copy the
+visible lines, and poll while the page is visible. Runtimes that may expose
+private configuration keep the local operator restriction. QuoteFolio's
+reviewed Docker adapter exposes only its allowlisted application events
+from the owned, matching-image container. Docker can remove logs when a
+container exits.
 
 Each environment's **Activity** page tracks its operations across browser
 refreshes and records interrupted console operations. Notifications link to
-the specific operation and to the app URL when the runtime is ready. Check the relevant status before repeating an
+the specific operation. The application URL appears with current readiness
+in Applications and Diagnostics. Check the relevant status before repeating an
 interrupted publication or activation. CLI operations can also change the
 workspace. Reopen the application's saved contract if the Console reports a
 fingerprint conflict.
@@ -146,6 +156,21 @@ covers the Docker export, local smoke test, and AWS sequence.
 
 ## Environment and secrets
 
+Open **Environment** from an application's details. The Local and AWS
+views show each known variable's stage, status, source, and the action needed
+after a change. Build inputs come from reviewed packaging. Local runtime
+values come from saved workspace settings, the Console launch environment,
+or a reviewed application adapter. Mixed configuration files are represented
+by their reference and status, with their contents kept private.
+Production ordinary values come from the saved release contract and need
+review, publication, and a new session to take effect.
+
+The Console checks local secret file metadata and, with permission, AWS
+Parameter Store metadata. A configured secret reference indicates storage
+exists. Application diagnostics verify whether the runtime can use it.
+Inherited values and secret references are shown without retrieving their
+values. Secret writes use password fields and apply on a new run.
+
 Use ordinary names in `environment.required`. Values entered in
 **Applications** apply to the next app start from the console. Values from
 the operator's environment can satisfy the same names on the command line.
@@ -169,7 +194,7 @@ Saved secret values are write-only in the console.
 | App fails validation | Open the indicated field and compare its accepted values in the [contract reference](contracts.md). |
 | App starts but stays unhealthy | Check the status expected by the health route, configured port, and local logs. Review the saved settings and declared secret files. |
 | Docker fails to start | Check Engine 28 or later, the local socket, and whether the pinned image exists. Rebuild or load the reviewed image if required. |
-| Production host is busy or quota is exhausted | Check the active lease and its deadline. The two-start allowance resets at midnight UTC. |
+| Production host is busy or start requests are throttled | Check the lease and deadline. Wait for the host to become available or for the request throttle to clear. |
 | AWS identity works but a status read or write fails | Verify the intended stack and ask the operator to check the exact role action and resource. |
 | A production release fails startup | Check the lease diagnostics. Ask an authorized host operator to inspect `journalctl -b -u phm-managed.service`. Production Docker logs are disabled when the contract declares secrets. |
 | Runtime logs require operator access | Use the terminal on the authorized system. The console reads native logs and logs from eligible Docker sessions when the contract declares no environment settings or secret references. |

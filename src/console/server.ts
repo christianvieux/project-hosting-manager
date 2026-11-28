@@ -4,16 +4,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { setTimeout as pause } from 'node:timers/promises';
+import { contractStartupBudgetMs } from '../contract-docker.ts';
 import { checkedEntry, idPattern, requireApproval, shaPattern } from '../catalog.ts';
 import { withApplicationOperation } from '../application-operation.ts';
 import { publishRelease, unpublishRelease } from '../publication.ts';
 import { createParameterStore, validSecret } from '../secrets.ts';
 import { createSessions, initializePassword, passwordVerifier } from './auth.ts';
-import { applicationId, archiveMetadata, archivePath, contractInput, current, draftContract, entryHash, inspect, inspectHistory, localInventory,
+import { applicationId, archiveMetadata, archivePath, contractInput, current, draftContract, entryHash, inspect, inspectEnvironment, inspectHistory, localInventory,
   register, restore, review, runLocal, saveLocalSecret, saveSettings, showLogs, unregister } from './apps.ts';
 import { ConsoleError, input, message, object } from './files.ts';
 import { createJobs } from './jobs.ts';
-import { production } from '../production.ts';
+import { checkedAws, production } from '../production.ts';
 import { installation } from './settings.ts';
 import { diagnosticReport, recordStatus, runtimeInventory } from './runtime.ts';
 
@@ -121,6 +122,18 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     if (path === '/api/health' && method === 'GET') return send(response, await checkRuntime());
     const diagnostics = /^\/api\/diagnostics\/([a-z0-9-]+)$/.exec(path);
     if (diagnostics && method === 'GET') return send(response, await diagnosticReport(applicationId(diagnostics[1])));
+    const environment = /^\/api\/environment\/([a-z0-9-]+)(\/aws)?$/.exec(path);
+    if (environment && method === 'GET') return send(response, await inspectEnvironment(applicationId(environment[1]),
+      environment[2] && config.settings.profile ? async name => {
+        try {
+          const result = await checkedAws(['ssm', 'describe-parameters', '--profile', config.settings.profile,
+            '--parameter-filters', JSON.stringify([{ Key: 'Name', Option: 'Equals', Values: [name] }]),
+            '--no-paginate', '--max-results', '5']);
+          const parameter = result?.Parameters?.find((item: { Name: string }) => item.Name === name);
+          if (parameter) return parameter.Type === 'SecureString' ? 'configured' : 'unavailable';
+          return Array.isArray(result?.Parameters) && !result.NextToken ? 'missing' : 'unavailable';
+        } catch { return 'unavailable'; }
+      } : undefined));
     if (path === '/api/jobs' && method === 'GET') return send(response, jobs.list());
     if (path === '/api/production' && method === 'GET') {
       return send(response, { ...await aws.status(), bucketConfigured: Boolean(config.settings.bucket) });
@@ -241,12 +254,14 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
           if (operation === 'stop') return safeOutput(await runLocal(record, 'stop'), 'stop', record);
           await runLocal(record, 'start');
           let started = await recordStatus(record);
-          for (let attempt = 0; started.state === 'starting' && attempt < 4; attempt++) {
-            await pause(200);
+          const deadline = started.deadline ?? Date.now() + contractStartupBudgetMs;
+          while (started.state === 'starting' && Date.now() < deadline) {
+            await pause(300);
             started = await recordStatus(record);
           }
+          if (started.state === 'starting') throw new ConsoleError(409, 'The startup readiness deadline expired.');
           if (started.state !== 'ready' || !started.url) throw new ConsoleError(409, started.detail);
-          return 'Ready at ' + started.url;
+          return 'Application passed its startup health check.';
         }), 202);
       }
       throw new ConsoleError(400, 'Unsupported Console operation.');

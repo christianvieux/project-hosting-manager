@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { OperationError } from '../src/command.ts';
 import { withApplicationOperation } from '../src/application-operation.ts';
+import { localDockerReady, localOperation, saveLocalOperation } from '../src/local-startup.ts';
 import type { Contract } from '../src/catalog.ts';
-import { dockerReadiness, ownedDockerStatus } from '../src/console/runtime.ts';
+import { dockerReadiness, ownedDockerStatus, quoteFolioLogEvents } from '../src/console/runtime.ts';
+import { environmentReport } from '../src/console/environment.ts';
 import { createSessions } from '../src/console/auth.ts';
 import { validateSettings } from '../src/console/settings.ts';
 import { projectFixture } from './project-fixture.ts';
@@ -54,6 +56,37 @@ test('Console settings accept local-only installations and normalize the exact H
   assert.throws(() => validateSettings({ password: 'unknown-setting' }), /Unknown installation setting/);
 });
 
+test('application environment separates a build input, workspace settings, inherited values, and secret references', async () => {
+  const contract = {
+    id: 'famous-quotes',
+    runtime: { mode: 'docker', driver: { entry: 'packaging/famous-quotes/local.mjs' } },
+    environment: { required: ['ALLOWED_ORIGINS', 'SETTING', 'UNSET'],
+      secrets: [{ name: 'MONGODB_URI', parameter: '/phm/apps/famous-quotes/MONGODB_URI', local: false }] },
+  } as Contract;
+  const report = await environmentReport(contract, { ALLOWED_ORIGINS: 'http://127.0.0.1:4312' },
+    { ALLOWED_ORIGINS: 'ignored', SETTING: 'inherited launch value' });
+  const states = Object.fromEntries(report.local.map(({ name, state, value }) => [name, [state, value]]));
+  assert.deepEqual(states.ALLOWED_ORIGINS, ['configured', 'http://127.0.0.1:4312']);
+  assert.deepEqual(states.SETTING, ['inherited', undefined]);
+  assert.deepEqual(states.UNSET, ['missing', undefined]);
+  assert.deepEqual(states.MONGODB_URI, ['unavailable', undefined]);
+  const build = report.local.find(row => row.name === 'VITE_API_URL');
+  assert.equal(build?.stage, 'Build');
+  assert.equal(build?.value, '/app/api');
+  assert.match(build?.change ?? '', /Rebuild image and reapprove/);
+  assert.equal(report.aws.find(row => row.name === 'VITE_API_URL')?.state, 'unavailable');
+  assert.doesNotMatch(JSON.stringify(report), /inherited launch value/);
+});
+
+test('the reviewed QuoteFolio log projection drops arbitrary application output', () => {
+  const time = '2026-11-25T07:00:00.000000000Z';
+  const safe = time + ' Quotes MongoDB connection established.';
+  assert.equal(quoteFolioLogEvents([
+    safe, time + ' Quotes API listening. password=private', 'Authorization: bearer password',
+    time + ' arbitrary output with private values', 'Quotes API listening.',
+  ].join('\n')), safe);
+});
+
 test('Console authenticates admin requests, constrains file access, and keeps secret values out of reads', {
   timeout: 15_000,
 }, async t => {
@@ -82,6 +115,10 @@ if (args[0] === 'sts' && args[1] === 'get-caller-identity') {
   const key = JSON.parse(args[args.indexOf('--key') + 1]).pk.S;
   if (state.denied) { console.error('AccessDenied'); process.exit(1); }
   result = state[key] ?? {};
+} else if (args[0] === 'ssm' && args[1] === 'describe-parameters') {
+  const [filter] = JSON.parse(args[args.indexOf('--parameter-filters') + 1]);
+  if (filter.Key !== 'Name' || filter.Option !== 'Equals') process.exit(2);
+  result = { Parameters: (state.parameters ?? []).filter(param => filter.Values.includes(param.Name)) };
 } else process.exit(2);
 console.log(JSON.stringify(result));
 `, { mode: 0o700 });
@@ -129,6 +166,7 @@ console.log(JSON.stringify(result));
   assert.equal((await api('apps')).status, 401);
   assert.equal((await api('health')).status, 401);
   assert.equal((await api('diagnostics/test-app')).status, 401);
+  assert.equal((await api('environment/test-app')).status, 401);
   assert.equal((await api('settings')).status, 401);
   assert.equal((await api('operation', { operation: 'start' })).status, 401);
   assert.equal((await api('login', { password }, { origin: 'http://unrelated.example.com' })).status, 403);
@@ -171,6 +209,15 @@ console.log(JSON.stringify(result));
   assert.equal(await readFile(secretPath, 'utf8'), secret);
   assert.equal((await lstat(secretPath)).mode & 0o777, 0o600);
   assert.equal((await api('operation', { ...operation, operation: 'logs' })).status, 403);
+  const envReport = (await api('environment/test-app')).data;
+  assert.equal(envReport.local.find((row: { name: string }) => row.name === 'API_TOKEN').state, 'configured');
+  assert.equal(envReport.aws.find((row: { name: string }) => row.name === 'API_TOKEN').state, 'unavailable');
+  assert.doesNotMatch(JSON.stringify(envReport), /only-from-the-private-write/);
+  const remote = async () => (await api('environment/test-app/aws')).data.aws.find((row: { name: string }) => row.name === 'API_TOKEN');
+  assert.equal((await remote()).state, 'missing');
+  await writeFile(cloud, JSON.stringify({ parameters: [{ Name: '/phm/apps/test-app/API_TOKEN', Type: 'SecureString', Value: secret }] }));
+  assert.equal((await remote()).state, 'configured');
+  assert.doesNotMatch(JSON.stringify(await remote()), /only-from-the-private-write/);
   for (const route of ['apps', 'apps/test-app', 'jobs', 'settings']) {
     assert.doesNotMatch(JSON.stringify((await api(route)).data), new RegExp(secret));
   }
@@ -262,7 +309,7 @@ console.log(JSON.stringify(result));
   assert.equal((await api('apps')).status, 401);
 });
 
-test('production status scopes reads and distinguishes the quota from gateway throttling', async t => {
+test('production status scopes reads and reports gateway throttling', async t => {
   const { production } = await import('../src/production.ts');
   const home = await mkdtemp(join(tmpdir(), 'phm-console-production-test-'));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -294,7 +341,6 @@ test('production status scopes reads and distinguishes the quota from gateway th
     if (catalogDenied && key === 'catalog') throw new OperationError(403, 'Catalog access denied.');
     return {};
   }
-  let body = '{"code":"DAILY_START_LIMIT"}';
   const mockLauncher: typeof fetch = async (url, options) => {
     assert.equal(url, 'https://demo.example.com/__phm/start');
     assert.equal(options?.redirect, 'error');
@@ -303,7 +349,7 @@ test('production status scopes reads and distinguishes the quota from gateway th
     assert.equal(headers.get('origin'), 'https://demo.example.com');
     assert.equal(headers.get('x-phm-project'), 'fixture');
     assert.equal(headers.get('x-phm-activation'), token);
-    return new Response(body, { status: 429 });
+    return new Response('{"message":"Too Many Requests"}', { status: 429 });
   };
   const client = production({
     profile: 'fixture-profile', launcher: 'https://demo.example.com', table: environment.PHM_LEASE_TABLE,
@@ -312,11 +358,9 @@ test('production status scopes reads and distinguishes the quota from gateway th
   const status = await client.status();
   assert.deepEqual(status.catalog, { value: [] });
   assert.deepEqual(status.host, { value: 'stopped' });
-  assert.deepEqual(status.lease, { value: { phase: 'idle', used: 0, remaining: 2, ready: false } });
+  assert.deepEqual(status.lease, { value: { phase: 'idle', ready: false } });
   assert.deepEqual(calls.sort(), ['dynamodb get-item', 'dynamodb get-item', 'ec2 describe-instances', 'sts get-caller-identity']);
   assert.doesNotMatch(JSON.stringify(status), /123456789012|mock-role/);
-  await assert.rejects(client.control('start', 'fixture'), /daily startup limit/);
-  body = '{"message":"Too Many Requests"}';
   await assert.rejects(client.control('start', 'fixture'), /launcher is throttling/);
 
   catalogDenied = true;
@@ -340,7 +384,8 @@ test('Console checks compatible Docker ownership, exit state, and the registered
     lifecycle: { idleTimeoutMinutes: 1, maxRuntimeMinutes: 2, stopSeconds: 2 }, routing: { path: '/app', cookies: [] },
   };
   const id = 'a'.repeat(64);
-  let details = 'created 0 0001-01-01T00:00:00Z null';
+  const image = contract.services[0].image;
+  let details = 'created 0 0001-01-01T00:00:00Z ' + image + ' null';
   const docker = async (args: string[]) => {
     if (args[0] === 'ps') {
       assert.ok(args.includes('name=^/phm-local-fixture$'));
@@ -351,10 +396,11 @@ test('Console checks compatible Docker ownership, exit state, and the registered
     return details;
   };
   assert.equal((await ownedDockerStatus(contract, docker))?.state, 'starting');
-  details = 'exited 17 2026-11-24T00:00:00Z null';
+  details = 'exited 17 2026-11-24T00:00:00Z ' + image + ' null';
   assert.deepEqual(await ownedDockerStatus(contract, docker), { state: 'failed', detail: 'The Docker container exited with code 17.' });
-  details = 'running 0 2026-11-24T00:00:00Z {"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"4530"}]}';
-  assert.deepEqual(await ownedDockerStatus(contract, docker), { state: 'unhealthy', detail: 'The registered loopback port is not bound by this container.' });
+  details = 'running 0 2026-11-24T00:00:00Z ' + image + ' {"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"4530"}]}';
+  assert.deepEqual(await ownedDockerStatus(contract, docker), { state: 'failed', detail: 'The registered loopback port is not bound by this container.',
+    startedAt: Date.parse('2026-11-24T00:00:00Z') });
 });
 
 test('Docker initialization uses its startup deadline and later failures stay unhealthy', () => {
@@ -362,13 +408,45 @@ test('Docker initialization uses its startup deadline and later failures stay un
   const passedProbe = { state: 'ready', detail: 'HTTP 200' } as const;
   const launch = 1000;
   const budget = 45000;
-  const check = (id: string, sample: typeof failedProbe | typeof passedProbe, now: number, at = launch) =>
-    dockerReadiness('readiness-test', id, at, budget, sample, now);
-  assert.equal(check('one', failedProbe, 2000).state, 'starting');
-  assert.equal(check('one', failedProbe, 45999).deadline, 46000);
-  assert.equal(check('one', failedProbe, 46000).state, 'failed');
-  assert.equal(check('two', passedProbe, 2000).state, 'ready');
-  assert.equal(check('two', failedProbe, 3000).state, 'unhealthy');
-  assert.equal(check('two', failedProbe, 5000, 4500).state, 'starting');
-  assert.equal(check('older', failedProbe, 75000).state, 'unhealthy');
+  const check = (sample: typeof failedProbe | typeof passedProbe, now: number, ready = false, at = launch, failed = false) =>
+    dockerReadiness(at, budget, sample, ready, now, failed);
+  assert.equal(check(failedProbe, 2000).state, 'starting');
+  assert.equal(check(failedProbe, 45999).deadline, 46000);
+  assert.equal(check(failedProbe, 46000).state, 'failed');
+  assert.equal(check(passedProbe, 2000).state, 'ready');
+  assert.equal(check(failedProbe, 3000, true).state, 'unhealthy');
+  assert.equal(check(failedProbe, 5000, false, 4500).state, 'starting');
+  assert.equal(check(failedProbe, 75000).state, 'failed');
+  assert.equal(check(failedProbe, 3000, false, launch, true).state, 'failed');
+});
+
+test('local lifecycle evidence is private and tied to the exact Docker launch', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'phm-local-startup-'));
+  const previous = process.env.PHM_HOME;
+  process.env.PHM_HOME = folder;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PHM_HOME;
+    else process.env.PHM_HOME = previous;
+    await rm(folder, { recursive: true, force: true });
+  });
+  const instance = 'a'.repeat(64);
+  const replacement = 'b'.repeat(64);
+  assert.equal(await localOperation('fixture'), undefined);
+  await saveLocalOperation('fixture', 'starting');
+  assert.equal(await localOperation('fixture'), 'starting');
+  assert.equal(await localDockerReady('fixture', instance, 1000), false);
+  await localDockerReady('fixture', instance, 1000, true);
+  assert.equal(await localDockerReady('fixture', instance, 1000), true);
+  assert.equal(await localDockerReady('fixture', instance, 2000), false);
+  assert.equal(await localDockerReady('fixture', replacement, 1000), false);
+  assert.equal((await lstat(join(folder, 'state', 'fixture', 'local-docker-ready'))).mode & 0o777, 0o600);
+  await saveLocalOperation('fixture', 'stopping');
+  assert.equal(await localOperation('fixture'), 'stopping');
+  await saveLocalOperation('fixture', 'failed');
+  assert.equal(await localOperation('fixture'), 'failed');
+  await mkdir(join(folder, 'state', 'portfolio', 'fixture', 'starting'), { recursive: true });
+  const contract = { id: 'fixture', runtime: { mode: 'docker', driver: { entry: 'packaging/local.mjs' } } } as Contract;
+  assert.deepEqual(await ownedDockerStatus(contract, async () => ''), {
+    state: 'failed', detail: 'The startup operation ended before its driver finished.',
+  });
 });

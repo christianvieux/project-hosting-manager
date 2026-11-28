@@ -287,6 +287,6 @@ test('scheduled readiness and proxy requests follow the active release', async t
   setLease({ phase: 'idle', version: 'idle', day: Math.floor(Date.now() / 86400000), starts: 2,
     failure: { project, contractSha256: binding.contractSha256 } });
   assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).reason, 'startup_failed');
-  assert.equal((await launch()).statusCode, 429);
-  assert.equal(lease.starts, 2);
+  assert.equal((await launch()).statusCode, 202);
+  assert.equal(lease.starts, 3);
 });

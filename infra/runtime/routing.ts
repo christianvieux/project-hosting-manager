@@ -21,7 +21,8 @@ export type GatewayEvent = {
 
 export const bodyLimit = 1024 * 1024;
 export const releaseHeader = 'x-phm-release';
-export type OriginScope = { identity: string; cookies: readonly string[]; originHost?: string };
+export const appHostHeader = 'x-phm-app-host';
+export type OriginScope = { identity: string; cookies: readonly string[]; originHost?: string; appHost?: string };
 const excluded = new Set([
   'connection', 'transfer-encoding', 'keep-alive', 'upgrade', 'te', 'trailer', 'expect',
   'host', 'content-length', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection',
@@ -89,6 +90,7 @@ export async function forward(
   if (event.cookies?.length) headers.cookie = event.cookies.join('; ');
   if (scope) {
     headers[releaseHeader] = scope.identity;
+    if (scope.appHost) headers[appHostHeader] = scope.appHost;
     delete headers.authorization;
     const pairs = headers.cookie?.split(';').map((part) => part.trim()).filter((pair) => scope.cookies.includes(cookieName(pair)));
     if (pairs?.length) headers.cookie = pairs.join('; ');

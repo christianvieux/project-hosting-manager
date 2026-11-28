@@ -14,7 +14,7 @@ and shared EC2 lease.
 | Docker construction and HTTP health checks | [Shared runtime](../src/contract-docker.ts) |
 | Production publication and immutable artifacts | [Publisher](../src/publication.ts) and [artifact provider](../src/artifacts.ts) |
 | Production Docker and private origin | [Managed host](../infra/host/managed.ts) |
-| Lease, quota, readiness, and public HTTP forwarding | [Control plane](../infra/runtime/handler.mjs) |
+| Lease, readiness, and public HTTP forwarding | [Control plane](../infra/runtime/handler.mjs) |
 
 ## From Start to an HTTP response
 
@@ -60,8 +60,7 @@ change future selections. Active sessions keep the original snapshot.
 
 The catalog carries a separate public opt-in for each release. A project
 subdomain selects one published app by hostname. A same-origin launch
-POST uses the same atomic lease and start budget as the administrative
-launcher. Anonymous status reads report recorded readiness and lifecycle
+POST uses the same atomic lease as the administrative launcher. Anonymous status reads report recorded readiness and lifecycle
 state. The visitor proxy also requires the hostname's current public release
 to match the active lease. Public cookies use host-only `__Host-` names,
 so each project has its own browser origin and cookie scope.
@@ -70,12 +69,18 @@ so each project has its own browser origin and cookie scope.
 
 The managed systemd service reads the lease and verifies the exact contract,
 archive, image, and source pin before startup. The shared Docker runtime
-uses a read-only filesystem, UID 1000, resource limits, and a disabled
-container network. A small PHM bridge enters that network namespace to
-connect its loopback app to a private Unix socket. App configuration comes
-from the approved contract. Declared SecureStrings are exposed as read-only
-files backed by host tmpfs. The host role receives app secret access by
-exact parameter ARN when required.
+uses a read-only filesystem, UID/GID 1000, resource limits, and a loopback-only
+Docker network namespace. A PHM bridge connects the app to a private Unix
+socket. Approved outbound releases share a dedicated loopback namespace
+with a PHM relay. The relay serves only approved DNS records and forwards
+accepted sockets to a host process that can connect to approved public IPv4
+addresses and TCP ports. Address refresh happens independently of startup
+and visitor activity. A production storage opt-in mounts one app-specific
+directory on the existing encrypted volume.
+
+App settings come from the approved contract. Declared SecureStrings are
+mounted read-only from a host tmpfs. The host role receives exact-parameter
+access. The host records bounded startup stages on its activation lease.
 
 The proxy sends managed requests to the new private origin on port 8081, with
 a release and activation identity. The compatibility bootstrap and its recovery listener on port 8080 remain available. A stopped,
@@ -84,15 +89,12 @@ administrative hostname retains its existing shared `/app` route.
 The HTTP proxy bounds request and response bodies to 1 MiB and restricts
 managed cookies to approved names and scope.
 
-The two-start UTC daily budget, existing boot and stop fences, 20-minute
-idle and 60-minute runtime ceilings, and one-minute sweep apply. Contracts
+API Gateway throttling, the single-host lease, boot and stop fences, 20-minute
+idle and 60-minute runtime ceilings, and the one-minute sweep apply. Contracts
 can request shorter limits. A separate systemd timer requests guest poweroff
 at 65 minutes from boot. EC2 maps guest poweroff to a stop, and the sweep
-then reconciles the lease. The existing EC2 host and storage services put
-the light-usage cost target near $3 per month.
-
-The managed profile supports one self-contained Linux x86-64 HTTP container.
-Application databases, persistence, outbound access, and app-specific
-network configuration belong to separately reviewed app infrastructure.
-See [operations](operations.md#publish-a-managed-application) for the
-onboarding steps.
+then reconciles the lease. Only successful application responses refresh the idle deadline. Visitor and
+Console status reads preserve it. See the
+[operations guide](operations.md#publish-a-managed-application) for onboarding
+a Linux x86-64 HTTP container and the [cost scenarios](../infra/README.md#cost-estimate)
+for the shared host.

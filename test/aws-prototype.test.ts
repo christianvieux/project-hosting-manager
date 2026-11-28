@@ -164,9 +164,9 @@ test('the cloud sweep enforces maximum runtime despite ongoing activity', async 
   assert.equal(counts().stops, 1);
 });
 
-test('daily startup budget survives stop and is available the following UTC day', async () => {
-  const { controller, state, time } = fixture();
-  for (let cycle = 0; cycle < 2; cycle++) {
+test('repeated starts complete on the same UTC day', async () => {
+  const { controller, store, state, time, counts } = fixture();
+  for (let cycle = 0; cycle < 4; cycle++) {
     time(cycle * 2 * minute);
     assert.equal(await controller.activate(), 'accepted');
     state('running');
@@ -175,9 +175,9 @@ test('daily startup budget survives stop and is available the following UTC day'
     time((cycle * 2 + 1) * minute);
     await controller.sweep();
   }
-  assert.equal(await controller.activate(), 'daily limit');
-  time(24 * 60 * minute);
-  assert.equal(await controller.activate(), 'accepted');
+  assert.equal((await store.read())?.starts, 4);
+  assert.equal(counts().starts, 4);
+  assert.equal(counts().stops, 4);
 });
 
 test('a stale activity update cannot reopen a stopping lease', async () => {
@@ -379,13 +379,6 @@ test('launcher reports a throttled activation without retrying or starting a pol
   assert.deepEqual(page.requests, ['/__phm/status', '/__phm/start']);
   assert.match(page.status.textContent, /Wait before trying again/);
   assert.equal(page.input.value, '');
-  assert.equal(page.timers.size, 0);
-});
-
-test('launcher distinguishes the daily startup limit from API throttling', async () => {
-  const page = await launcher(statusReply('offline'), { status: 429, code: 'DAILY_START_LIMIT' });
-  await page.start();
-  assert.match(page.status.textContent, /after midnight UTC/);
   assert.equal(page.timers.size, 0);
 });
 

@@ -228,7 +228,7 @@ resource "aws_vpc_security_group_egress_rule" "lease" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "host" {
-  for_each          = toset(["80", "443"])
+  for_each          = toset(["80", "443", "27017"])
   security_group_id = aws_security_group.host.id
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "tcp"
@@ -287,7 +287,7 @@ resource "aws_iam_role_policy" "managed_host" {
       Condition = { StringEquals = { "aws:ResourceAccount" = var.account_id } }
     },
     {
-      Effect    = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.lease.arn,
+      Effect    = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = aws_dynamodb_table.lease.arn,
       Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["host"] } }
     },
   ] })

@@ -125,6 +125,13 @@ async function execute(command: string, id: string | undefined, extra: string[])
       console.log(await cacheArtifact(record.contract));
       return;
     }
+    if (command === 'status' && record) {
+      const { recordStatus } = await import('./console/runtime.ts');
+      const current = await recordStatus(record);
+      console.log(id + ' ' + (current.state === 'ready' && current.url ? 'ready at ' + current.url
+        : current.state + ' · ' + current.detail));
+      return;
+    }
     if (record && ['build', 'start', 'status', 'doctor', 'stop', 'logs', 'cleanup'].includes(command)
         && (record.contract.runtime.driver || command !== 'build')) {
       const op = command as Parameters<typeof portable>[1];

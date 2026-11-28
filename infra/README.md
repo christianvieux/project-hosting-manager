@@ -23,8 +23,7 @@
   temporary DNS CNAME verified the selected app over HTTPS at `/app`.
   A failed-readiness release produced a visitor error and operator
   diagnostics, then stopped at the startup deadline. Unknown projects,
-  tokenless administrative actions, duplicate launches, and the daily
-  limit were exercised.
+  tokenless administrative actions and duplicate launches were exercised.
 
 ## Architecture
 
@@ -57,9 +56,10 @@ platform.
 [VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
 [CloudFront failover](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html)
 
-A conditional DynamoDB lease permits one launch at a time and two activations
-per UTC day. Activation and stop require a high-entropy operator token and a
-same-origin POST. The table keeps the quota through successive sessions.
+A conditional DynamoDB lease permits one launch at a time. API Gateway
+throttles launches. Administrative activation and stop require a high-entropy
+token and a same-origin POST. Public activation requires a same-origin
+browser POST for a published project. The lease keeps start counts for diagnostics.
 Boot gets five minutes, application inactivity gets 20 minutes from readiness,
 and maximum runtime gets 60 minutes from activation. Successful app requests
 can refresh idle at most once a minute. EventBridge Scheduler invokes the
@@ -74,15 +74,14 @@ if the controller is unavailable. EC2 CPU credits are in Standard mode. The thre
 the account's ten regional Lambda executions. API Gateway targets 2 requests/s
 with burst 4 on each app route, 1 request/s with burst 2 for launcher/status,
 and 0.1 requests/s with burst 1 for start and stop. The launcher asks the
-operator to wait on API throttling and identifies the UTC daily startup cap
-separately. POST retries remain an operator decision. These are
-best-effort limits. Public traffic can exhaust shared Lambda capacity and
+operator to wait on API throttling. POST retries remain an operator decision.
+These are best-effort limits. Public traffic can exhaust shared Lambda capacity and
 delay the sweep. Each minute brings a fresh sweep. The 65-minute systemd
 timer is enabled before provisioning and requests a local poweroff, which
 EC2 maps to stop. A host or cloud-init failure before the timer is enabled
 can defeat that fallback. Check the active timer and stop behavior in the
 first approved deployment. Logs expire after seven days. Authorized direct
-starts bypass the lease cap.
+starts are reconciled by the lease sweep.
 The token authorizes activation and shutdown. During a ready session,
 `/app` is public. Only route applications intended for public access.
 Before routing an app with many assets, measure 429s, response latency and
@@ -123,7 +122,7 @@ and preserve existing project and wildcard records.
    the disposable DNS record and release afterward. Use separate approval
    before changing how an existing application hostname resolves.
 
-The existing private origin, leases, quotas, watchdog, and recovery paths
+The existing private origin, leases, throttling, watchdog, and recovery paths
 apply to both hostnames. The ACM certificate for the integrated AWS service
 adds no certificate fee. Extra requests and any extra compute time count
 toward normal usage charges. [ACM pricing](https://aws.amazon.com/certificate-manager/pricing/)
@@ -262,9 +261,9 @@ for component in control proxy sweep; do
 done
 ```
 
-- `activation_reserved` records the daily slot before EC2 starts. An ambiguous
-  EC2 response keeps that reservation. Conditional writes fence concurrent
-  operations. The next accepted activation in a new UTC day resets the quota.
+- `activation_reserved` records the lease before EC2 starts. An ambiguous EC2
+  response keeps the reservation. Conditional writes fence concurrent
+  operations. Counts are grouped by UTC day for diagnostics.
 - `readiness_failed` separates a timeout, connection error, or unexpected
   HTTP status. Check the EC2 console and fixture logs through an
   approved access path. Systemd's Started message shows process launch.
@@ -278,9 +277,8 @@ done
   the sweep role and the account-owner boundary. A later sweep can retry
   while the startup window is open.
 
-The lease row is a mutable snapshot. Manual edits can change accounting and
-bypass the daily cap. Use logs and CloudTrail for correlation and avoid
-editing the item as a troubleshooting shortcut.
+The lease row is a mutable snapshot. Use logs and CloudTrail for correlation.
+Use the launcher for lifecycle changes so the lease and EC2 stay in sync.
 
 ## Select an application
 
@@ -316,13 +314,13 @@ DynamoDB I/O, log retention, Scheduler, API requests and data transfer.
 | 100 | $1.04 | $0.50 | $0.96 | $0.17 | **$2.67** |
 | 730 | $7.59 | $3.65 | $0.96 | $0.45 | **$12.65** |
 
-The 100- and 730-hour rows illustrate demand or guardrail bypass. The
-two-start limit normally allows up to about 62 scheduled runtime hours in a
-31-day month, plus boot/shutdown and reconciliation overhead. Public request
-volume and traffic can increase spend independently. Sharing concurrency adds
-no fixed charge. Scheduled readiness normally adds up to five proxy
-invocations per activation, with lease reads and a conditional write.
-Optional snapshots and unusual egress are outside this estimate. There is no hard dollar cap.
+These scenarios include boot and shutdown in running hours. There is no fixed
+daily activation quota or guaranteed monthly total. Public traffic, outbound
+transfer, and retained release artifacts can increase spend independently.
+The relay and persistent mount reuse the existing host and disk. Allow host
+egress for the approved public TCP service ports. Application destination
+enforcement happens in the PHM relay. Startup-stage writes and scheduled
+readiness checks add request-based usage. Budget optional snapshots separately.
 [EC2](https://aws.amazon.com/ec2/instance-types/t3/)
 [IPv4](https://aws.amazon.com/vpc/pricing/)
 [EBS](https://aws.amazon.com/ebs/pricing/)
@@ -414,7 +412,7 @@ artifacts stay in place. Use an authorized cloud operator only after approval.
    ```
 4. **Install the host service.** With the catalog empty, confirm the
    launcher is reachable and rejects a tokenless start. Verify the
-   instance is stopped and check the lease and remaining UTC budget
+   instance is stopped and check the lease state
    through an authorized reader. Use one separately approved launcher
    activation of the existing recovery path to bring the instance online.
    Wait for the SSM agent and verify the pinned document version and hash.
@@ -439,7 +437,7 @@ artifacts stay in place. Use an authorized cloud operator only after approval.
    disposable application with the
    [managed workflow](../guides/operations.md#publish-a-managed-application).
    Verify token enforcement, readiness, `/app`, Stop, idle reconciliation,
-   and EC2 shutdown within the available starts. Unpublish the fixture.
+   and EC2 shutdown. Unpublish the fixture.
    Schedule separate approved exercises for maximum runtime and independent
    watchdog poweroff. Record live evidence before marking the rollout verified.
 
