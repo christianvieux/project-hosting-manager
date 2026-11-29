@@ -59,9 +59,10 @@ in the existing `host` lease row. Publication, unpublication, and rollback
 change future selections. Active sessions keep the original snapshot.
 
 The catalog carries a separate public opt-in for each release. A project
-subdomain selects one published app by hostname. A same-origin launch
-POST uses the same atomic lease as the administrative launcher. Anonymous status reads report recorded readiness and lifecycle
-state. The visitor proxy also requires the hostname's current public release
+subdomain selects one published app by hostname. A visible launcher page
+sends a same-origin launch POST through the same atomic lease as the
+administrative launcher. Passive reads report recorded readiness and
+lifecycle state. The visitor proxy also requires the hostname's current public release
 to match the active lease. Public cookies use host-only `__Host-` names,
 so each project has its own browser origin and cookie scope.
 

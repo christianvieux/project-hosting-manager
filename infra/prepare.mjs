@@ -27,7 +27,7 @@ try {
     const path = name === 'lifecycle' ? 'src/lifecycle.ts' : `infra/runtime/${name}.ts`;
     const source = await readFile(join(root, path), 'utf8');
     await writeFile(join(lambda, `${name}.mjs`),
-      stripTypeScriptTypes(source.replace('../../src/lifecycle.ts', './lifecycle.mjs')));
+      stripTypeScriptTypes(source.replace('../../src/lifecycle.ts', './lifecycle.mjs').replace('./routing.ts', './routing.mjs')));
   }
   for (const file of ['handler.mjs', 'launcher.html', 'visitor.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
   const entries = ['handler.mjs', 'launcher.html', 'visitor.html', 'lease.mjs', 'routing.mjs', 'releases.mjs', 'lifecycle.mjs', 'public.mjs'];

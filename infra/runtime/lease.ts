@@ -21,8 +21,9 @@ export type Lease = {
   starts: number;
   startedAt?: number;
   lastActivity?: number;
+  readyAt?: number;
   releaseAfter?: number;
-  failure?: { project: string; contractSha256: string };
+  failure?: { project: string; contractSha256: string; timeout?: true };
   release?: Release;
   activation?: string;
   progress?: StartupStage;
@@ -59,7 +60,8 @@ export function createController(
     // Renew the fence before submitting a stop, even on a retry for a late-running instance.
     const release = previous?.release;
     const failure = (reason === 'startup_timeout' || reason === 'application_failed') && release?.contractSha256
-      ? { project: release.project, contractSha256: release.contractSha256 } : previous?.failure;
+      ? { project: release.project, contractSha256: release.contractSha256,
+        ...(reason === 'startup_timeout' && { timeout: true as const }) } : previous?.failure;
     const locked = await store.replace(previous, {
       phase: 'stopping', version: randomUUID(), day: previous?.day ?? 0,
       starts: previous?.starts ?? 0, releaseAfter: now() + stopGrace,
@@ -132,7 +134,8 @@ export function createController(
 export async function recordReadyOrActivity(store: LeaseStore, lease: Lease, now: number, activity: boolean) {
   if (!isLive(lease, now)) return false;
   if (lease.lastActivity === undefined || (activity && now - lease.lastActivity >= minute)) {
-    return store.replace(lease, { ...lease, version: randomUUID(), lastActivity: now });
+    return store.replace(lease, { ...lease, version: randomUUID(), lastActivity: now,
+      ...(lease.lastActivity === undefined && { readyAt: now }) });
   }
   return true;
 }
@@ -149,7 +152,7 @@ export function managedStartupUpdate(current: Lease | undefined, activation: Lea
   progress: StartupStage | 'ready'): Lease | undefined {
   if (!isLive(current, now) || !isSameActivation(current, activation, now)) return;
   if (progress === 'ready') {
-    if (current.lastActivity === undefined) return { ...current, version: randomUUID(), lastActivity: now, progress: 'readiness' };
+    if (current.lastActivity === undefined) return { ...current, version: randomUUID(), lastActivity: now, readyAt: now, progress: 'readiness' };
     return;
   }
   const previousStage = startupStages.findIndex(stage => stage === current.progress);

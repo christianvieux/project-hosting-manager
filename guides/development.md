@@ -29,6 +29,41 @@ in both tracked and new files. Follow the approval boundaries in
 [AGENTS.md](../AGENTS.md). See the [AWS runbook](../infra/README.md#local-verification)
 for Terraform validation with a mock provider.
 
+## Preview the public visitor launcher
+
+From the PHM checkout, run `npm run preview:visitor` with Node.js 24.
+The server binds to loopback and uses the production launcher, visitor
+routes, and lease controller with in-memory state. EC2 and the application
+response are simulated. This preview does not use Docker, AWS credentials,
+or application data.
+
+| Preview | Browser URL |
+| --- | --- |
+| Recipes startup | http://127.0.0.1:4173/ |
+| QuoteFolio startup | http://quotefolio.localhost:4173/ |
+| ChapterList startup | http://chapterlist.localhost:4173/ |
+| Already running | http://ready.localhost:4173/ |
+| Another demo running | http://busy.localhost:4173/ |
+| Shutting down | http://stopping.localhost:4173/ |
+| Failure with a working retry | http://failure.localhost:4173/ |
+| Startup timeout | http://timeout.localhost:4173/ |
+
+Open a startup page and refresh during the checklist to see elapsed time
+carry over. Open the same address in two tabs to check that they share an
+activation. Reload after the app opens to see the direct redirect. Use
+the browser's device and rendering tools to switch viewport, color scheme,
+and motion preference. Restart the preview and use a fresh private browser
+window to replay the initial scenarios. Pass a different port with
+`npm run preview:visitor -- 4180` if needed.
+
+Run `PHM_DOCKER_CACHE_TEST=1 node --test test/startup-cache.test.ts` to
+exercise the real local Docker cache. The opt-in test uses Linux x86-64,
+an accessible local Docker Engine and the existing
+`node:24-bookworm-slim` image. It starts a disposable app with an isolated
+SQLite database and a read-only tmpfs secret, prints image preparation and
+readiness timings, and removes its test resources. These timings omit
+EC2 boot, S3 and SSM latencies, and the public network.
+
 ## Try a native app
 
 Follow the [README quick start](../README.md#quick-start) for a complete

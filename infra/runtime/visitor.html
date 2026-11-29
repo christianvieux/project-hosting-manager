@@ -2,123 +2,308 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title><!-- project --></title>
+<meta name="referrer" content="no-referrer">
+<title><!-- project --> · Project Hosting Manager</title>
+<link rel="icon" type="image/svg+xml" href="<!-- icon -->">
 <style>
-  :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif }
-  body { margin: 0; background: Canvas; color: CanvasText }
-  main { max-width: 29rem; margin: 12vh auto 0; padding: 1.75rem; border: 1px solid GrayText; border-radius: .85rem }
-  h1 { line-height: 1.15; margin: 0 0 1rem }
-  button { border: 1px solid GrayText; border-radius: .4rem; font: inherit; padding: .55rem 1rem; cursor: pointer }
-  #launch { background: Highlight; color: HighlightText }
-  progress { width: 100%; height: .55rem; display: block; margin: 1.25rem 0 }
+  :root {
+    color-scheme: light dark;
+    font: 16px/1.5 system-ui, sans-serif;
+    --canvas: #f4f6fa; --panel: #fff; --ink: #162036; --muted: #505d73;
+    --line: #dbe1ec; --accent: #3153c9; --selected: #edf2ff; --track: #e6ebf5; --ok: #167044;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --canvas: #101522; --panel: #171e2d; --ink: #edf1f8; --muted: #b7c1d3;
+      --line: #303c52; --accent: #a9bbff; --selected: #222e4b; --track: #2a364c; --ok: #87dbac;
+    }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--canvas); color: var(--ink) }
+  main { width: min(100% - 2rem, 37rem); margin: clamp(1.75rem, 8vh, 5rem) auto }
+  header { display: flex; align-items: center; gap: .65rem; margin-bottom: 1rem; color: var(--muted); font-size: .8125rem; font-weight: 650 }
+  .brand-mark { display: grid; place-items: center; width: 1.8rem; height: 1.8rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); color: var(--accent) }
+  .panel { padding: clamp(1.15rem, 5vw, 2rem); border: 1px solid var(--line); border-radius: 1rem; background: var(--panel); box-shadow: 0 8px 35px #0b18400d }
+  h1 { margin: 0; font-size: clamp(1.8rem, 6vw, 2.45rem); letter-spacing: -.045em; line-height: 1.1 }
+  p { margin: 0 }
+  .intro { margin: .65rem 0 1.5rem; color: var(--muted) }
+  .meta { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; padding-top: 1.15rem; border-top: 1px solid var(--line) }
+  h2 { margin: 0; font-size: .9375rem }
+  #elapsed { font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+  progress { appearance: none; display: block; width: 100%; height: .3125rem; margin: .7rem 0 1rem; border: 0; border-radius: 1rem; overflow: hidden; background: var(--track); accent-color: var(--accent) }
+  progress::-webkit-progress-bar { background: var(--track) }
+  progress::-webkit-progress-value { background: var(--accent) }
+  progress::-moz-progress-bar { background: var(--accent) }
+  ol { list-style: none; margin: 0 -.45rem 1.15rem; padding: 0 }
+  li { min-height: 2.25rem; display: flex; align-items: center; gap: .7rem; position: relative; padding: .43rem .55rem; border-radius: .4rem; color: var(--muted); font-size: .875rem }
+  li[aria-current="step"] { color: var(--ink); background: var(--selected); font-weight: 650 }
+  .marker { display: grid; place-items: center; width: 1.06rem; height: 1.06rem; border: 1px solid var(--line); border-radius: 100%; flex: none; background: var(--panel) }
+  li[data-stage="complete"] .marker { color: var(--ok); border-color: var(--ok) }
+  li[data-stage="complete"] .marker::before { content: ""; width: .47rem; height: .25rem; border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg) }
+  li[data-stage="active"] .marker { border-color: var(--accent) }
+  li[data-stage="active"] .marker::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: pulse 1.5s ease-in-out infinite }
+  @keyframes pulse { 50% { opacity: .4; transform: scale(.72) } }
+  #status { min-height: 1.5em; color: var(--muted); font-size: .875rem }
+  .controls { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .8rem }
+  button { padding: .42rem .75rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); color: var(--ink); font: 600 .8125rem/1.5 system-ui, sans-serif; cursor: pointer }
+  button:hover:not(:disabled) { border-color: var(--accent); background: var(--selected) }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  button:disabled { color: var(--muted); cursor: default }
   [hidden] { display: none }
-  @media (max-width: 34rem) { main { margin: 8vh 1rem 0 } }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  @media (prefers-reduced-motion: reduce) { li[data-stage="active"] .marker::before { animation: none } }
 </style>
 <main>
-  <h1><!-- project --></h1>
-  <p id="status" role="status">Checking the demo…</p>
-  <progress id="progress" aria-label="Startup progress" max="6" hidden></progress>
-  <button id="launch" type="button" hidden>Start demo</button>
-  <button id="check" type="button" hidden>Check availability</button>
-  <noscript>Enable JavaScript to start and open this demo.</noscript>
+  <header>
+    <span class="brand-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM8 10l3 3-3 3m5 0h3"/></svg></span>
+    Project Hosting Manager
+  </header>
+  <section class="panel" aria-labelledby="project-name">
+    <h1 id="project-name"><!-- project --></h1>
+    <p class="intro">This demo runs on demand. When it’s ready, it opens here automatically.</p>
+    <div class="meta"><h2 id="steps">Startup progress</h2><span id="elapsed" hidden></span></div>
+    <progress id="progress" aria-labelledby="steps" max="7" value="0"></progress>
+    <ol aria-label="Startup stages" role="list">
+      <li data-step="compute"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Start the shared server</li>
+      <li data-step="contract"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Check the approved release</li>
+      <li data-step="artifact"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Verify the release image</li>
+      <li data-step="image"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Prepare the container image</li>
+      <li data-step="configuration"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Configure the application</li>
+      <li data-step="startup"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Start the application</li>
+      <li data-step="readiness"><span class="marker" aria-hidden="true"></span><span class="visually-hidden"></span>Confirm the application is ready</li>
+    </ol>
+    <p id="status" role="status" aria-atomic="true">Checking availability…</p>
+    <div class="controls">
+      <button id="launch" type="button" hidden>Start demo</button>
+      <button id="check" type="button" hidden>Check availability</button>
+    </div>
+    <noscript>Enable JavaScript and reload to open the demo.</noscript>
+  </section>
 </main>
+<script id="initial" type="application/json">{"state":"checking"}</script>
 <script>
 const status = document.querySelector('#status');
 const launch = document.querySelector('#launch');
 const refresh = document.querySelector('#check');
 const progress = document.querySelector('#progress');
-let pending = false, launching = false, poll = false, timer, holdUntil = 0;
+const elapsed = document.querySelector('#elapsed');
+const steps = [...document.querySelectorAll('[data-step]')];
+const initial = JSON.parse(document.querySelector('#initial').textContent);
 const stages = {
   compute: 'Starting the shared server…',
   contract: 'Checking the approved release…',
-  artifact: 'Preparing the application image…',
-  configuration: 'Preparing application configuration…',
+  artifact: 'Verifying the release image…',
+  image: 'Preparing the container image…',
+  configuration: 'Preparing application settings, network, and storage…',
   startup: 'Starting the application…',
   readiness: 'Waiting for the application health check…',
 };
 const messages = {
-  sleeping: 'The demo is sleeping. Start it when you’re ready.',
+  checking: 'Checking availability…',
+  sleeping: 'The demo is available to start.',
+  busy: 'Another demo is using the shared server. Check back when its session ends.',
   stopping: 'The shared server is shutting down. You can start the demo once it becomes available.',
-  busy: 'Another demo is using the shared server. You can start this demo when that session ends.',
-  unavailable: 'Demo status is temporarily unavailable. Check availability before trying again.',
-  not_published: 'This demo is not currently published.',
+  not_published: 'This demo is currently unpublished.',
+  unavailable: 'We couldn’t check the demo. Try checking availability again.',
 };
-function render(data) {
-  poll = data.releasing || ['starting', 'stopping', 'busy'].includes(data.state);
+const launchKey = 'phm.visitor.launch';
+const statusKey = 'phm.visitor.status';
+const launchHold = 18000;
+const startPoll = 3200;
+const visible = () => document.visibilityState === 'visible' && !document.prerendering;
+let state = initial, eligible = initial.state === 'sleeping' || initial.state === 'checking';
+let requesting = false, checking = false, redirecting = false, timer, lastCheck = 0, statusBackoff = 0;
+let anchor, elapsedAt, latestStage = 0, activationStart, attemptAt = 0, uncertain = '';
+
+function read(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* The server still fences the lease. */ }
+}
+function exclusive(name, action) {
+  return navigator.locks ? navigator.locks.request(name, { ifAvailable: true }, lock => lock && action()) : action();
+}
+function recentAttempt() {
+  const at = Math.max(attemptAt, Number(read(launchKey)) || 0);
+  return Number.isFinite(at) && Date.now() - at >= 0 && Date.now() - at < launchHold ? at : 0;
+}
+function announce(text) {
+  if (status.textContent !== text) status.textContent = text;
+}
+function showElapsed() {
+  if (elapsedAt === undefined) return;
+  const seconds = Math.floor((elapsedAt + (anchor === undefined ? 0 : performance.now() - anchor)) / 1000);
+  elapsed.textContent = Math.floor(seconds / 60) + 'm ' + String(seconds % 60).padStart(2, '0') + 's elapsed';
+}
+function render(data, received = Date.now()) {
+  state = data;
+  const starting = data.state === 'starting';
+  const active = starting || data.state === 'online';
+  const failed = data.reason === 'startup_failed' || data.reason === 'startup_timeout';
+  const pending = data.state === 'sleeping' ? (requesting || recentAttempt()) : failed && !data.releasing && requesting;
+  if (active && Number.isFinite(data.startedAt) && Number.isFinite(data.asOf)) {
+    if (activationStart !== data.startedAt) latestStage = 0;
+    activationStart = data.startedAt;
+    elapsedAt = Math.max(0, data.asOf - data.startedAt + Date.now() - received);
+    anchor = performance.now();
+  } else if ((active || pending) && anchor === undefined) {
+    elapsedAt = Math.max(0, Date.now() - (recentAttempt() || Date.now()));
+    anchor = performance.now();
+  } else if (failed && !pending) {
+    if (Number.isFinite(data.startedAt) && Number.isFinite(data.asOf)) elapsedAt = Math.max(0, data.asOf - data.startedAt);
+    else if (anchor !== undefined) elapsedAt += performance.now() - anchor;
+    anchor = undefined;
+  } else if (!active && !pending && data.state !== 'unavailable') {
+    anchor = undefined;
+    elapsedAt = undefined;
+    activationStart = undefined;
+    latestStage = 0;
+  }
+  elapsed.hidden = elapsedAt === undefined;
+  showElapsed();
+  const current = starting ? Math.max(0, steps.findIndex(step => step.dataset.step === data.stage)) : 0;
+  if (starting) latestStage = Math.max(latestStage, current);
+  const complete = data.state === 'online' ? steps.length : latestStage;
+  progress.value = complete;
+  for (const [index, step] of steps.entries()) {
+    const activeStep = (starting || pending) && index === complete;
+    step.dataset.stage = index < complete ? 'complete' : activeStep ? 'active' : 'pending';
+    const label = step.querySelector('.visually-hidden');
+    label.textContent = index < complete ? 'Completed. ' : activeStep ? 'In progress. ' : 'Pending. ';
+    if (activeStep) step.setAttribute('aria-current', 'step');
+    else step.removeAttribute('aria-current');
+  }
   if (data.state === 'online') {
+    eligible = false;
+    if (!visible() || redirecting) return;
+    redirecting = true;
+    announce('The demo is ready. Opening it now…');
+    const now = data.asOf + Date.now() - received;
+    performance.mark('phm:redirect', { detail: {
+      activationMs: Number.isFinite(data.startedAt) ? now - data.startedAt : null,
+      readyToRedirectMs: Number.isFinite(data.readyAt) ? now - data.readyAt : null,
+    } });
     location.replace('/app');
     return;
   }
-  const stage = Object.keys(stages).includes(data.stage) ? data.stage : 'compute';
-  progress.hidden = data.state !== 'starting';
-  progress.value = Object.keys(stages).indexOf(stage) + 1;
-  const failed = data.reason === 'startup_failed';
-  status.textContent = data.state === 'starting' ? stages[stage]
-    : failed ? (data.releasing ? 'The demo failed to start. The server is finishing shutdown.'
-      : 'The demo failed to start. You can try again.') : messages[data.state] ?? messages.unavailable;
+  if (starting || data.state === 'busy' || data.state === 'stopping' || failed || data.state === 'not_published') eligible = false;
+  announce(starting ? stages[steps[latestStage].dataset.step]
+    : pending ? uncertain || 'Requesting startup…'
+    : failed ? (data.reason === 'startup_timeout' ? 'The demo didn’t become ready in time.' : 'The demo failed to start.')
+      + (data.releasing ? ' The shared server is finishing shutdown.' : ' You can try again.')
+    : messages[data.state] ?? messages.unavailable);
+  launch.hidden = !(starting || data.state === 'sleeping' || (failed && !data.releasing));
+  launch.disabled = Boolean(starting || pending || requesting || checking || (failed && recentAttempt()));
   launch.textContent = failed ? 'Retry startup' : 'Start demo';
-  launch.hidden = !((failed && !data.releasing) || data.state === 'sleeping');
   refresh.hidden = !['busy', 'stopping', 'unavailable'].includes(data.state) || !launch.hidden;
+  refresh.disabled = checking;
 }
-function schedule(delay = 8000) {
+function schedule(delay = state.state === 'starting' || recentAttempt() ? startPoll : 8500) {
   clearTimeout(timer);
-  if (!document.hidden) timer = setTimeout(check, delay);
+  if (visible() && !redirecting) timer = setTimeout(check, delay);
+}
+function follow() {
+  if (recentAttempt() || state.releasing || ['starting', 'busy', 'stopping', 'checking'].includes(state.state)
+      || (state.state === 'unavailable' && !state.reason)) schedule();
 }
 async function check() {
-  if (pending || launching || document.hidden) return;
-  if (Date.now() < holdUntil) return schedule(holdUntil - Date.now());
-  pending = true;
+  if (!visible() || checking || requesting || redirecting) return;
+  const wait = Math.max(lastCheck + 1400, statusBackoff, read(statusKey)?.retryAt || 0) - Date.now();
+  if (wait > 0) return schedule(wait);
+  checking = true;
   refresh.disabled = true;
   launch.disabled = true;
+  lastCheck = Date.now();
+  let succeeded = false;
   try {
-    const response = await fetch('/__phm/project', { cache: 'no-store', signal: AbortSignal.timeout(4500) });
-    if (!response.ok) throw new Error('Status unavailable');
-    render(await response.json());
-  } catch {
-    const keepPolling = poll;
-    render({ state: 'unavailable' });
-    poll = keepPolling;
-  } finally {
-    pending = false;
-    refresh.disabled = false;
-    launch.disabled = false;
-    if (poll) schedule();
-  }
-}
-refresh.addEventListener('click', () => {
-  clearTimeout(timer);
-  check();
-});
-launch.addEventListener('click', async () => {
-  if (launching || pending || launch.hidden) return;
-  launching = true;
-  launch.disabled = true;
-  refresh.hidden = true;
-  clearTimeout(timer);
-  let verify = false;
-  try {
-    const response = await fetch('/__phm/launch', {
-      method: 'POST', headers: { 'x-phm-launch': '1' }, signal: AbortSignal.timeout(16000)
+    const checked = await exclusive(statusKey, async () => {
+      const recent = read(statusKey);
+      if (recent && Date.now() >= recent.at && Date.now() - recent.at < startPoll) return recent;
+      const response = await fetch('/__phm/project', { cache: 'no-store', signal: AbortSignal.timeout(4500) });
+      if (response.status === 429) {
+        statusBackoff = Date.now() + 5000 + Math.random() * 1000;
+        save(statusKey, { retryAt: statusBackoff });
+      }
+      if (!response.ok) throw new Error('Status unavailable');
+      const result = { at: Date.now(), data: await response.json() };
+      save(statusKey, result);
+      return result;
     });
-    if (response.status === 429) {
-      status.textContent = 'Start requests are temporarily throttled. Checking availability shortly…';
-      holdUntil = Date.now() + 11000;
-      verify = true;
-    } else if (response.status === 202 || response.status === 409) {
-      render(await response.json());
-    } else {
-      throw new Error('Start outcome unknown');
+    if (checked) {
+      succeeded = true;
+      render(checked.data, checked.at);
     }
   } catch {
-    status.textContent = 'The start response was interrupted. Checking the host before another attempt…';
-    verify = true;
+    if (state.state === 'starting') announce('Still checking startup. The connection was briefly unavailable.');
+    else if (!recentAttempt()) render({ state: 'unavailable' });
   } finally {
-    launching = false;
-    launch.hidden = true;
-    if (poll || verify) schedule(3000);
+    checking = false;
+    refresh.disabled = false;
+    launch.disabled = state.state === 'starting' || Boolean(recentAttempt());
   }
-});
-document.addEventListener('visibilitychange', () => document.hidden ? clearTimeout(timer) : check());
-check();
+  if (succeeded && eligible && state.state === 'sleeping' && !recentAttempt()) requestStart();
+  else if (!succeeded && state.state === 'sleeping') schedule();
+  else follow();
+}
+async function requestStart() {
+  if (!visible() || requesting || checking || !['sleeping', 'unavailable'].includes(state.state)) return;
+  eligible = false;
+  requesting = true;
+  clearTimeout(timer);
+  try {
+    await exclusive(launchKey, async () => {
+      if (!visible() || recentAttempt()) return;
+      const recent = read(statusKey);
+      if (recent?.data?.state === 'starting' && Date.now() - recent.at < startPoll) return;
+      attemptAt = Date.now();
+      anchor = undefined;
+      latestStage = 0;
+      activationStart = undefined;
+      save(launchKey, attemptAt);
+      save(statusKey, null);
+      uncertain = '';
+      render(state);
+      const response = await fetch('/__phm/launch', {
+        method: 'POST', headers: { 'x-phm-launch': '1' }, signal: AbortSignal.timeout(16000)
+      });
+      if (response.status === 202) {
+        const data = await response.json();
+        save(statusKey, { at: Date.now(), data });
+        render(data);
+      } else if (response.status === 429) {
+        uncertain = 'Start requests are temporarily limited. Checking availability…';
+        announce(uncertain);
+      } else if (response.status !== 409) {
+        throw new Error('Start outcome unknown');
+      }
+    });
+  } catch {
+    uncertain = 'The startup response was interrupted. Checking the server before retrying…';
+    announce(uncertain);
+  } finally {
+    requesting = false;
+    schedule(startPoll);
+  }
+}
+function enteredForeground() {
+  if (!visible()) {
+    clearTimeout(timer);
+    return;
+  }
+  if (state.state === 'online') render(state);
+  else check();
+}
+launch.addEventListener('click', requestStart);
+refresh.addEventListener('click', check);
+document.addEventListener('visibilitychange', enteredForeground);
+document.addEventListener('prerenderingchange', enteredForeground);
+window.addEventListener('pageshow', event => { if (event.persisted) enteredForeground(); });
+setInterval(() => { if (visible()) showElapsed(); }, 1000);
+if (recentAttempt()) eligible = false;
+render(initial);
+if (visible() && eligible && initial.state === 'sleeping') requestStart();
+else if (initial.state === 'checking') check();
+else follow();
 </script>
 </html>

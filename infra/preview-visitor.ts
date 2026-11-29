@@ -1,0 +1,109 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createController, isLive, managedStartupUpdate, startupStages, type Lease, type LeaseStore } from './runtime/lease.ts';
+import { createVisitor, projectStatus, redirect } from './runtime/public.ts';
+import { loadReleaseCatalog } from './runtime/releases.ts';
+import { json, type GatewayEvent } from './runtime/routing.ts';
+
+const address = '127.0.0.1';
+const port = Number(process.argv[2] ?? '4173');
+if (!Number.isInteger(port) || port < 1024 || port > 65535 || process.argv.length > 3) {
+  throw new Error('Usage: npm run preview:visitor -- [port from 1024 to 65535]');
+}
+const page = await readFile(new URL('./runtime/visitor.html', import.meta.url), 'utf8');
+const projectIds = ['recipe-app', 'famous-quotes', 'chapterlist'];
+const catalog = loadReleaseCatalog(JSON.stringify(Object.fromEntries(projectIds.map(id => [id, {
+  public: true, archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64), cookies: [],
+  idleTimeoutMinutes: 20, maxRuntimeMinutes: 60,
+}]))), true);
+const hosts = new Map([
+  [address, { project: 'recipe-app', scenario: 'start' }],
+  ['localhost', { project: 'recipe-app', scenario: 'start' }],
+  ['recipes.localhost', { project: 'recipe-app', scenario: 'start' }],
+  ['quotefolio.localhost', { project: 'famous-quotes', scenario: 'start' }],
+  ['chapterlist.localhost', { project: 'chapterlist', scenario: 'start' }],
+  ['ready.localhost', { project: 'recipe-app', scenario: 'ready' }],
+  ['busy.localhost', { project: 'famous-quotes', scenario: 'busy' }],
+  ['stopping.localhost', { project: 'chapterlist', scenario: 'stopping' }],
+  ['failure.localhost', { project: 'chapterlist', scenario: 'failure' }],
+  ['timeout.localhost', { project: 'recipe-app', scenario: 'timeout' }],
+]);
+const apps = new Map(await Promise.all([...hosts].map(async ([hostname, { project, scenario }]) => {
+  const entry = catalog.get(project)!;
+  const host = hostname + ':' + port;
+  let hostState = 'stopped';
+  let lease: Lease | undefined;
+  let failedOnce = false;
+  let clockOffset = 0;
+  const clock = () => Date.now() + clockOffset;
+  const store: LeaseStore = {
+    read: async () => lease,
+    replace: async (previous, next) => {
+      if (lease?.version !== previous?.version) return false;
+      lease = next;
+      return true;
+    },
+  };
+  const controller = createController(store, {
+    state: async () => hostState,
+    start: async () => {
+      hostState = 'running';
+      const activation = lease!;
+      const update = (stage: Parameters<typeof managedStartupUpdate>[3]) => {
+        const next = managedStartupUpdate(lease, activation, clock(), stage);
+        if (next) lease = next;
+      };
+      if (scenario === 'ready' || scenario === 'busy' || scenario === 'stopping') return update('ready');
+      for (const [index, stage] of startupStages.entries()) setTimeout(() => update(stage), 1700 * (index + 1)).unref();
+      setTimeout(async () => {
+        if ((scenario === 'failure' || scenario === 'timeout') && !failedOnce) {
+          failedOnce = true;
+          if (scenario === 'failure') update('failed');
+          else clockOffset += 5 * 60_000;
+          await controller.sweep();
+          setTimeout(() => {
+            clockOffset += 60_000;
+            void controller.sweep();
+          }, 3000).unref();
+        } else update('ready');
+      }, 12_000).unref();
+    },
+    stop: async () => { hostState = 'stopped'; },
+  }, clock);
+  if (scenario === 'ready' || scenario === 'busy' || scenario === 'stopping') {
+    const active = scenario === 'busy' ? catalog.get('recipe-app')! : entry;
+    await controller.activate(active.release);
+    if (scenario === 'stopping') await controller.shutdown();
+  }
+  const status = () => projectStatus(project, entry, lease, isLive(lease, clock()), clock());
+  const visitor = createVisitor(page, async () => status(), async () => entry, controller.activate,
+    error => console.error(error), 'http://' + host);
+  return [host, async (event: GatewayEvent) => {
+    if (event.rawPath === '/app' && event.requestContext.http.method === 'GET') {
+      return status().state === 'online' ? {
+        statusCode: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        body: '<!doctype html><meta charset="utf-8"><title>PHM preview application</title>'
+          + '<h1>Preview application is ready</h1><p>This fixture simulates EC2 and the application response.</p>',
+      } : redirect('/');
+    }
+    return visitor(event, project);
+  }] as const;
+})));
+
+createServer(async (request, response) => {
+  const domainName = request.headers.host ?? '';
+  const visit = apps.get(domainName);
+  const method = request.method ?? '';
+  const rawPath = request.url?.split('?', 1)[0] ?? '';
+  const result = visit ? await visit({
+    requestContext: { domainName, http: { method } }, rawPath,
+    headers: { origin: request.headers.origin, 'sec-fetch-site': String(request.headers['sec-fetch-site'] ?? ''),
+      'x-phm-launch': String(request.headers['x-phm-launch'] ?? '') },
+  }) : json(404, { error: 'Use a local preview address.' });
+  response.writeHead(result.statusCode, result.headers).end(result.body);
+}).listen(port, address, () => {
+  console.log('PHM visitor preview uses an in-memory lease and simulated EC2 and application responses.');
+  for (const hostname of hosts.keys()) {
+    if (hostname !== 'localhost') console.log('http://' + hostname + ':' + port + '/');
+  }
+});

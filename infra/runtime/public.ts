@@ -1,8 +1,14 @@
 import type { Lease } from './lease.ts';
-import type { ManagedTarget } from './releases.ts';
-import type { GatewayEvent } from './routing.ts';
+import type { ManagedTarget, Release } from './releases.ts';
+import { json, type GatewayEvent } from './routing.ts';
 
 const projectPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const projectNames = new Map([['recipe-app', 'Recipes'], ['famous-quotes', 'QuoteFolio'], ['chapterlist', 'ChapterList']]);
+const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect width="24" height="24" rx="6" fill="#3554cf"/>
+<path d="M6 7h12v10H6zM9 11l2 2-2 2m4 0h2" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+const iconUrl = 'data:image/svg+xml,' + encodeURIComponent(icon);
 
 export function projectFromHost(host: string | undefined, domain: string | undefined) {
   if (!host || !domain || !host.endsWith('.' + domain)) return;
@@ -10,30 +16,82 @@ export function projectFromHost(host: string | undefined, domain: string | undef
   return projectPattern.test(id) ? id : undefined;
 }
 
-export function visitorLaunch(event: GatewayEvent) {
+export function visitorLaunch(event: GatewayEvent, origin = 'https://' + event.requestContext.domainName) {
   return event.requestContext.http.method === 'POST'
     && event.rawPath === '/__phm/launch'
-    && event.headers?.origin === 'https://' + event.requestContext.domainName
+    && event.headers?.origin === origin
     && event.headers?.['sec-fetch-site'] === 'same-origin'
     && event.headers?.['x-phm-launch'] === '1';
 }
 
-export function projectStatus(project: string, target: ManagedTarget | undefined, lease: Lease | undefined, live: boolean) {
+export function projectStatus(project: string, target: ManagedTarget | undefined, lease: Lease | undefined, live: boolean, at = Date.now()) {
   if (!target?.public) return { project, state: 'not_published' };
   const { contractSha256, archiveSha256 } = target.release;
   const matching = lease?.release?.project === project
     && lease.release.contractSha256 === contractSha256 && lease.release.archiveSha256 === archiveSha256;
+  const failure = lease?.failure?.project === project && lease.failure.contractSha256 === contractSha256 ? lease.failure : undefined;
   if (lease && lease.phase !== 'idle') {
     if (!matching) return { project, state: 'busy' };
-    if (lease.phase === 'stopping') return { project, state: 'stopping' };
+    if (lease.phase === 'stopping') return failure
+      ? { project, state: 'unavailable', reason: failure.timeout ? 'startup_timeout' : 'startup_failed', releasing: true }
+      : { project, state: 'stopping' };
+    const timing = lease.startedAt === undefined ? {} : { startedAt: lease.startedAt, asOf: at };
     if (live) return lease.lastActivity === undefined
-      ? { project, state: 'starting', stage: lease.progress ?? 'compute' } : { project, state: 'online' };
-    if (lease.progress === 'failed') return { project, state: 'unavailable', reason: 'startup_failed', releasing: true };
+      ? { project, state: 'starting', stage: lease.progress ?? 'compute', ...timing }
+      : { project, state: 'online', ...timing, readyAt: lease.readyAt };
+    if (lease.progress === 'failed') return { project, state: 'unavailable', reason: 'startup_failed', releasing: true, ...timing };
     if (lease.lastActivity !== undefined) return { project, state: 'stopping' };
-    return { project, state: 'unavailable', reason: 'startup_failed', releasing: true };
+    return { project, state: 'unavailable', reason: 'startup_timeout', releasing: true, ...timing };
   }
-  if (lease?.failure?.project === project && lease.failure.contractSha256 === contractSha256) {
-    return { project, state: 'unavailable', reason: 'startup_failed' };
-  }
+  if (failure) return { project, state: 'unavailable', reason: failure.timeout ? 'startup_timeout' : 'startup_failed' };
   return { project, state: 'sleeping' };
 }
+
+export function createVisitor(page: string, readStatus: (project: string, target: ManagedTarget) => Promise<ReturnType<typeof projectStatus>>,
+  readTarget: (project: string) => Promise<ManagedTarget | undefined>,
+  activate: (release: Release) => Promise<'accepted' | 'busy'>,
+  reportError: (error: unknown) => void, previewOrigin?: string) {
+  const template = page.replace('<!-- icon -->', iconUrl);
+  return async (event: GatewayEvent, project: string) => {
+    const { http: { method } } = event.requestContext;
+    const path = event.rawPath;
+    const view = method === 'GET' && (path === '/' || path === '/__phm/project' || path === '/favicon.ico');
+    const launch = visitorLaunch(event, previewOrigin);
+    if ((!view && !launch) || !projectPattern.test(project)) {
+      return json(path === '/__phm/launch' ? 403 : 404, { error: 'not available' });
+    }
+    try {
+      const entry = await readTarget(project);
+      if (!entry?.public) {
+        return json(path === '/__phm/project' ? 200 : 404, { project, state: 'not_published' });
+      }
+      if (path === '/favicon.ico') {
+        return { statusCode: 200, body: icon, headers: {
+          'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=3600',
+          'x-content-type-options': 'nosniff',
+        } };
+      }
+      if (launch) {
+        const result = await activate(entry.release);
+        return json(result === 'accepted' ? 202 : 409, { project, state: result === 'accepted' ? 'starting' : 'busy',
+          ...(result === 'accepted' && { stage: 'compute' }) });
+      }
+      const status = await readStatus(project, entry);
+      if (path !== '/') return json(200, status);
+      if (status.state === 'online') return redirect('/app');
+      const name = projectNames.get(project) ?? project.split(/-+/).map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+      return { statusCode: 200, body: template.replaceAll('<!-- project -->', name)
+        .replace('{"state":"checking"}', JSON.stringify(status).replaceAll('<', '\\u003c')),
+      headers: {
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+      } };
+    } catch (error) {
+      reportError(error);
+      return json(503, { project, state: 'unavailable' });
+    }
+  };
+}
+
+export const redirect = (location: string) => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' });

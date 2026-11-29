@@ -13,6 +13,7 @@
   },
   "include": [
     "infra/host/**/*.ts",
+    "infra/preview-visitor.ts",
     "infra/runtime/**/*.ts",
     "src/**/*.ts",
     "test/**/*.ts"
