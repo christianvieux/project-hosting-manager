@@ -5,7 +5,7 @@ import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { createController, isLive, isSameActivation, recordReadyOrActivity } from './lease.mjs';
 import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort } from './releases.mjs';
 import { authorized, forward, json } from './routing.mjs';
-import { projectFromHost, projectStatus, visitorLaunch } from './public.mjs';
+import { createVisitor, projectFromHost, projectStatus, redirect } from './public.mjs';
 
 const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG, PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN } = process.env;
 const ddb = new DynamoDBClient({ maxAttempts: 1 });
@@ -74,8 +74,13 @@ const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8
 
 const visitorPage = readFileSync(new URL('./visitor.html', import.meta.url), 'utf8');
 const projectHost = event => projectFromHost(event.requestContext?.domainName, PHM_PROJECT_DOMAIN);
-const describeProject = (id, entry, lease) => projectStatus(id, entry, lease, isLive(lease, Date.now()));
-const redirect = location => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' });
+const describeProject = (id, entry, lease) => {
+  const now = Date.now();
+  return projectStatus(id, entry, lease, isLive(lease, now), now);
+};
+const visitor = createVisitor(visitorPage, async (project, entry) => describeProject(project, entry, await store.read()),
+  async project => (await currentCatalog()).get(project), controller.activate,
+  error => reportError('visitor_control_failed', error));
 
 async function portfolioStatus(event, project) {
   const cors = event.headers?.origin === PHM_PORTFOLIO_ORIGIN && PHM_PORTFOLIO_ORIGIN
@@ -90,37 +95,6 @@ async function portfolioStatus(event, project) {
     response = json(503, { project, state: 'unavailable' });
   }
   return { ...response, headers: { ...response.headers, vary: 'Origin', ...cors } };
-}
-
-async function visitor(event, project) {
-  const { http: { method } } = event.requestContext;
-  const path = event.rawPath;
-  const view = method === 'GET' && (path === '/' || path === '/__phm/project');
-  const launch = visitorLaunch(event);
-  if (!view && !launch) return json(path === '/__phm/launch' ? 403 : 404, { error: 'not available' });
-  try {
-    const entry = (await currentCatalog()).get(project);
-    if (!entry?.public) {
-      return json(path === '/__phm/project' ? 200 : 404, { project, state: 'not_published' });
-    }
-    if (launch) {
-      const result = await controller.activate(entry.release);
-      return json(result === 'accepted' ? 202 : 409,
-        { project, state: result === 'accepted' ? 'starting' : 'busy', ...(result === 'accepted' && { stage: 'compute' }) });
-    }
-    const status = describeProject(project, entry, await store.read());
-    if (path !== '/') return json(200, status);
-    if (status.state === 'online') return redirect('/app');
-    return { statusCode: 200, body: visitorPage.replaceAll('<!-- project -->', label(project)),
-      headers: {
-        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
-        'x-content-type-options': 'nosniff',
-      } };
-  } catch (error) {
-    reportError('visitor_control_failed', error);
-    return json(503, { project, state: 'unavailable' });
-  }
 }
 
 export async function control(event) {

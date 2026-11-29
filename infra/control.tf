@@ -200,6 +200,7 @@ locals {
     }, var.enable_public_projects ? {
     "POST /__phm/launch"       = "control"
     "GET /__phm/project"       = "control"
+    "GET /favicon.ico"         = "control"
     "GET /__phm/projects/{id}" = "control"
   } : {})
 }

@@ -146,6 +146,8 @@ run "public_projects_before_dns_cutover" {
       length(aws_apigatewayv2_domain_name.projects) == 0 &&
       aws_apigatewayv2_api.phm.disable_execute_api_endpoint &&
       aws_apigatewayv2_route.phm["POST /__phm/launch"].route_key == "POST /__phm/launch" &&
+      local.routes["GET /favicon.ico"] == "control" &&
+      !contains([for route in aws_apigatewayv2_stage.phm.route_settings : route.route_key], "GET /favicon.ico") &&
       aws_lambda_function.phm["control"].environment[0].variables.PHM_PORTFOLIO_ORIGIN == "https://www.example.com"
     )
     error_message = "Request only the wildcard certificate before mapping; keep the administrative API and private origin."

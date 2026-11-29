@@ -241,8 +241,12 @@ test('scheduled readiness and proxy requests follow the active release', async t
   setLease({ phase: 'idle', version: 'idle', day: 0, starts: 0 });
   setCatalog({ [project]: binding });
   assert.equal((await launch()).statusCode, 404);
+  assert.equal((await control(visitors('/favicon.ico'))).statusCode, 404);
   setCatalog({ [project]: publicBinding, other: { ...publicBinding, cookies: [] } });
   const count = writes.length;
+  const favicon = await control(visitors('/favicon.ico'));
+  assert.equal(favicon.statusCode, 200);
+  assert.match(favicon.headers['content-type'], /^image\/svg\+xml/);
   assert.equal((await control(visitors('/'))).statusCode, 200);
   assert.deepEqual(JSON.parse((await control(visitors('/__phm/project'))).body), { project, state: 'sleeping' });
   const portfolio = await control({ ...request, rawPath: '/__phm/projects/' + project, headers: { origin: 'https://www.example.test' } });
