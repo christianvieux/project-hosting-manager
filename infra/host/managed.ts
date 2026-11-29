@@ -34,6 +34,8 @@ async function readLeaseRow() {
   return { table, current };
 }
 
+type LeaseRow = Awaited<ReturnType<typeof readLeaseRow>>;
+
 async function findContainer(docker: DockerCommand) {
   return (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + name + '$',
     '--filter', 'label=' + label])).trim();
@@ -63,7 +65,9 @@ async function secretEnvironment(contract: Contract, work: string, signal: Abort
   const directory = join(work, 'secrets');
   await mkdir(directory, { mode: 0o700 });
   await chown(directory, 1000, 1000);
-  const results = await Promise.allSettled(contract.environment.secrets.map(async ({ name, parameter }) => {
+  // Starting multiple AWS CLI processes at once competes for CPU on a
+  // credit-limited boot. Keep each exact parameter read bounded.
+  for (const { name, parameter } of contract.environment.secrets) {
     signal.throwIfAborted();
     const result = await awsJson(['ssm', 'get-parameter', '--name', parameter, '--with-decryption']);
     const value = result?.Parameter;
@@ -74,11 +78,7 @@ async function secretEnvironment(contract: Contract, work: string, signal: Abort
     const path = join(directory, name);
     await writeFile(path, value.Value, { flag: 'wx', mode: 0o400 });
     await chown(path, 1000, 1000);
-    return name + '_FILE=/run/phm-secrets/' + name;
-  }));
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason;
-    keys.push(result.value);
+    keys.push(name + '_FILE=/run/phm-secrets/' + name);
   }
   return { keys, mount: 'type=bind,source=' + directory + ',target=/run/phm-secrets,readonly' };
 }
@@ -99,28 +99,26 @@ async function startBridge(docker: DockerCommand, id: string, work: string, port
   } finally { await namespace.close(); }
 }
 
-async function recordStage(lease: Lease, progress: StartupStage | 'ready', seed?: Awaited<ReturnType<typeof readLeaseRow>>) {
-  const attempts = progress === 'ready' ? 2 : 1;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    // Reuse the strong read that fenced origin creation. A progress or sweep
-    // transition can win the CAS, so retry only with a fresh row.
-    const { table, current } = attempt === 0 && seed ? seed : await readLeaseRow();
-    const next = managedStartupUpdate(current, lease, Date.now(), progress);
-    if (!next) return isSameActivation(current, lease, Date.now()) && current?.lastActivity !== undefined;
-    try {
-      await awsJson(['dynamodb', 'put-item', '--table-name', table,
-        '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
-        '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
-        '--expression-attribute-values', JSON.stringify({ ':v': { S: current!.version } })], progress === 'ready' ? 8000 : 3500);
-      return true;
-    } catch (error) {
-      if (attempt + 1 === attempts) throw error;
-    }
-  }
-  return false;
+async function writeStage(row: LeaseRow, lease: Lease, progress: StartupStage | 'ready'): Promise<LeaseRow> {
+  const { table, current } = row;
+  const next = managedStartupUpdate(current, lease, Date.now(), progress);
+  if (!next) return row;
+  await awsJson(['dynamodb', 'put-item', '--table-name', table,
+    '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
+    '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
+    '--expression-attribute-values', JSON.stringify({ ':v': { S: current!.version } })], progress === 'ready' ? 8000 : 3500);
+  return { table, current: next };
 }
 
-async function runActivation(lease: Lease, docker: DockerCommand, marker: string, state: string, runtime: string, signal: AbortSignal) {
+async function recordReady(lease: Lease, seed: LeaseRow) {
+  // A progress or sweep transition can win the first CAS. Retry with a
+  // fresh row and keep the exact identity and deadline checks.
+  const row = await writeStage(seed, lease, 'ready').catch(async () =>
+    writeStage(await readLeaseRow(), lease, 'ready'));
+  return isSameActivation(row.current, lease, Date.now()) && row.current?.lastActivity !== undefined;
+}
+
+async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerCommand, marker: string, state: string, runtime: string, signal: AbortSignal) {
   const target = managedRelease(lease.release);
   if (!target?.release.contractSha256 || !lease.activation || !activationPattern.test(lease.activation)) {
     throw new Error('Invalid managed activation.');
@@ -142,14 +140,29 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
   let origin: ReturnType<typeof createReleaseOrigin> | undefined;
   let live = false;
   let stopSeconds = 10;
-  const sameLease = async () => !signal.aborted && isSameActivation((await readLeaseRow()).current, lease, Date.now());
+  let snapshot = initial;
+  async function refreshLease() {
+    const previous = snapshot;
+    const row = await readLeaseRow();
+    if (snapshot === previous) snapshot = row;
+    return row;
+  }
+  const sameLease = async () => !signal.aborted && isSameActivation((await refreshLease()).current, lease, Date.now());
   function progress(value: StartupStage) {
     queuedStage = value;
     writing ??= (async () => {
       while (queuedStage) {
         const next = queuedStage;
         queuedStage = undefined;
-        await recordStage(lease, next).catch(() => console.warn('Could not record managed startup progress: ' + next));
+        // Reuse an already checked lease version for best-effort telemetry.
+        // A stale write loses the CAS and the next required lease check refreshes it.
+        try {
+          const base = next === 'failed' ? await refreshLease() : snapshot;
+          const updated = await writeStage(base, lease, next);
+          if (snapshot === base) snapshot = updated;
+        } catch {
+          console.warn('Could not record managed startup progress: ' + next);
+        }
       }
     })().finally(() => { writing = undefined; });
   }
@@ -226,8 +239,8 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     await measured('backend_health',
       waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true)));
     if (signal.aborted) return;
-    const readyRow = await measured('readiness_fence', readLeaseRow());
-    if (!isSameActivation(readyRow.current, lease, Date.now())) return;
+    const readyRow = await measured('readiness_fence', refreshLease());
+    if (signal.aborted || !isSameActivation(readyRow.current, lease, Date.now())) return;
     const host = process.env.PHM_PUBLIC_HOST ?? '';
     const address = process.env.PHM_PRIVATE_IP!;
     origin = createReleaseOrigin(release, host, bridge.socket, lease.activation,
@@ -241,7 +254,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
       identity: activationIdentity(target.origin.identity, lease.activation), cookies: [],
     }));
     if (response.statusCode === 200 && !signal.aborted) {
-      const recorded = await measured('readiness_write', recordStage(lease, 'ready', readyRow).catch(error => {
+      const recorded = await measured('readiness_write', recordReady(lease, readyRow).catch(error => {
         console.warn('Managed readiness write failed: ' + (error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unconfirmed'));
         return false;
       }));
@@ -252,6 +265,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     }
     console.info('Managed application ready: ' + release.project + ' ' + release.contractSha256);
     stage = 'monitor';
+    stageAt = performance.now();
     let failed = 0;
     while (await sameLease()) {
       if (outbound && !outbound.alive()) throw new Error('Managed network policy unavailable.');
@@ -315,10 +329,11 @@ async function main() {
     hostUptimeMs: Math.round(uptime() * 1000) }));
   let activation: string | undefined;
   while (!controller.signal.aborted) {
-    const { current: lease } = await readLeaseRow();
+    const row = await readLeaseRow();
+    const lease = row.current;
     if (isLive(lease, Date.now()) && lease.release?.contractSha256 && lease.activation !== activation) {
       activation = lease.activation;
-      await runActivation(lease, docker, marker, state, runtime, controller.signal);
+      await runActivation(lease, row, docker, marker, state, runtime, controller.signal);
     }
     await pause(2500, undefined, { signal: controller.signal }).catch(() => {});
   }
