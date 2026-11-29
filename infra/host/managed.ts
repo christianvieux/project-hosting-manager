@@ -28,9 +28,10 @@ const label = 'io.phm.runtime=managed';
 const tagPattern = /^phm-managed\/[a-z0-9-]+:[a-f0-9]{40}$/;
 const MiB = 1024 ** 2;
 
-async function readLease(): Promise<Lease | undefined> {
-  const { item } = await readRuntimeRow('host');
-  return item ? JSON.parse(item.lease.S) : undefined;
+async function readLeaseRow() {
+  const { table, item } = await readRuntimeRow('host');
+  const current: Lease | undefined = item ? JSON.parse(item.lease.S) : undefined;
+  return { table, current };
 }
 
 async function findContainer(docker: DockerCommand) {
@@ -98,22 +99,22 @@ async function startBridge(docker: DockerCommand, id: string, work: string, port
   } finally { await namespace.close(); }
 }
 
-async function recordStage(lease: Lease, progress: StartupStage | 'ready') {
-  // The sweep or a progress write may win the first CAS. Re-read and recheck
-  // the exact activation before retrying. AWS CLI failures leave the sweep in charge.
-  for (let attempt = 0; attempt < (progress === 'ready' ? 2 : 1); attempt++) {
-    const { table, item } = await readRuntimeRow('host');
-    const current: Lease | undefined = item ? JSON.parse(item.lease.S) : undefined;
+async function recordStage(lease: Lease, progress: StartupStage | 'ready', seed?: Awaited<ReturnType<typeof readLeaseRow>>) {
+  const attempts = progress === 'ready' ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    // Reuse the strong read that fenced origin creation. A progress or sweep
+    // transition can win the CAS, so retry only with a fresh row.
+    const { table, current } = attempt === 0 && seed ? seed : await readLeaseRow();
     const next = managedStartupUpdate(current, lease, Date.now(), progress);
     if (!next) return isSameActivation(current, lease, Date.now()) && current?.lastActivity !== undefined;
     try {
       await awsJson(['dynamodb', 'put-item', '--table-name', table,
         '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
         '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
-        '--expression-attribute-values', JSON.stringify({ ':v': { S: current!.version } })], 3500);
+        '--expression-attribute-values', JSON.stringify({ ':v': { S: current!.version } })], progress === 'ready' ? 8000 : 3500);
       return true;
     } catch (error) {
-      if (attempt + 1 === (progress === 'ready' ? 2 : 1)) throw error;
+      if (attempt + 1 === attempts) throw error;
     }
   }
   return false;
@@ -141,7 +142,7 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
   let origin: ReturnType<typeof createReleaseOrigin> | undefined;
   let live = false;
   let stopSeconds = 10;
-  const sameLease = async () => !signal.aborted && isSameActivation(await readLease(), lease, Date.now());
+  const sameLease = async () => !signal.aborted && isSameActivation((await readLeaseRow()).current, lease, Date.now());
   function progress(value: StartupStage) {
     queuedStage = value;
     writing ??= (async () => {
@@ -222,8 +223,11 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     bridge = await startBridge(docker, id, work, service.containerPort ?? service.port!, signal);
     enter('readiness');
     const readiness = () => probeContract(contract, bridge!.socket, signal);
-    await waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true));
-    if (!await sameLease()) return;
+    await measured('backend_health',
+      waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true)));
+    if (signal.aborted) return;
+    const readyRow = await measured('readiness_fence', readLeaseRow());
+    if (!isSameActivation(readyRow.current, lease, Date.now())) return;
     const host = process.env.PHM_PUBLIC_HOST ?? '';
     const address = process.env.PHM_PRIVATE_IP!;
     origin = createReleaseOrigin(release, host, bridge.socket, lease.activation,
@@ -231,13 +235,16 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
     origin.listen(managedOriginPort, address);
     await once(origin, 'listening');
     live = true;
-    const response = await forward({
+    const response = await measured('origin_health', forward({
       requestContext: { domainName: host, http: { method: 'GET' } }, rawPath: '/__ready',
     }, address, managedOriginPort, undefined, {
       identity: activationIdentity(target.origin.identity, lease.activation), cookies: [],
-    });
+    }));
     if (response.statusCode === 200 && !signal.aborted) {
-      const recorded = await recordStage(lease, 'ready').catch(() => false);
+      const recorded = await measured('readiness_write', recordStage(lease, 'ready', readyRow).catch(error => {
+        console.warn('Managed readiness write failed: ' + (error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unconfirmed'));
+        return false;
+      }));
       if (!recorded) console.warn('Managed readiness publication unconfirmed. The sweep can reconcile it.');
       timing('readiness', performance.now() - stageAt, { published: recorded });
     } else {
@@ -308,7 +315,7 @@ async function main() {
     hostUptimeMs: Math.round(uptime() * 1000) }));
   let activation: string | undefined;
   while (!controller.signal.aborted) {
-    const lease = await readLease();
+    const { current: lease } = await readLeaseRow();
     if (isLive(lease, Date.now()) && lease.release?.contractSha256 && lease.activation !== activation) {
       activation = lease.activation;
       await runActivation(lease, docker, marker, state, runtime, controller.signal);
