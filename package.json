@@ -12,7 +12,8 @@
     "validate:projects": "node src/cli.ts validate",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-isolation=none \"test/*.test.ts\"",
-    "console": "node src/console/server.ts"
+    "console": "node src/console/server.ts",
+    "preview:visitor": "node infra/preview-visitor.ts"
   },
   "devDependencies": {
     "@types/node": "24.13.1",

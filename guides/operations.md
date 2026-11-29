@@ -227,13 +227,21 @@ are outside this workflow.
 
 Publish with `npm run phm -- publish "$id" "$archive" --public` only when
 anonymous visitor launches are approved. A ready release opens directly.
-A stopped release requires an explicit **Start demo** click. The launcher
-shows recorded startup stages, resumes polling after refresh, and opens
-the app on readiness. A busy host continues serving its current session.
+Opening a stopped demo in a visible browser submits a same-origin launch
+POST. **Start demo** remains available as a fallback when the server is
+idle. GET and HEAD requests, link previews that do not run a visible page,
+and status checks do not reserve the host. The launcher follows recorded
+startup stages and elapsed time, shares recent status and launch attempts
+across tabs on the same hostname, and opens the app on readiness. A busy
+host continues serving its current session. Status checks do not extend
+the session. Use the [local preview](development.md#preview-the-public-visitor-launcher)
+before rollout.
 The environment uses a wildcard project-domain API mapping and one wildcard
 DNS CNAME, such as `*.projects.example.com`. An approved release published
 under the ID `hello-docker` opens at `hello-docker.projects.example.com`.
-The catalog controls visitor access for each hostname. Use relative links under `/app` and reviewed
+The catalog controls visitor access for each hostname. PHM serves a shared
+icon at `/favicon.ico` on published project hosts. Use relative links under
+`/app` and reviewed
 `__Host-` cookies with `Secure; HttpOnly; Path=/`, a suitable SameSite
 policy, and host-only scope. Verify the route and cookies over HTTPS.
 [Domain setup](../infra/README.md#enable-public-project-domains)
