@@ -310,6 +310,16 @@ Compute launch and lease retrieval are included in the host's
 `compute_runtime` time. Cache hits skip archive retrieval and full
 verification. Secret retrieval, network setup, and storage preparation
 run concurrently. Use total configuration time for the critical path.
-Application logs are disabled for releases declaring secrets. Use the
-[production recovery runbook](../infra/README.md#read-only-diagnostics)
+Application logs are disabled for releases declaring secrets.
+
+For browser asset errors, keep the failed path, response status, response
+headers, and timestamp. Match the minute against API Gateway `4xx`,
+`5xx`, and integration latency, and against proxy Lambda
+`ConcurrentExecutions`, `Throttles`, and `Duration`. Compare failures
+with single requests for the same assets through the public route.
+Check EC2 CPU utilization and `CPUCreditBalance` separately from HTTP
+throttling. A verified image hit avoids archive work, and the host can
+still run out of CPU credits under repeated starts.
+
+Use the [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.
