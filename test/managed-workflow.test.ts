@@ -120,8 +120,8 @@ if (service === 's3api' && operation === 'put-object') {
   console.log(JSON.stringify({ Item: item }));
 } else if (service === 'dynamodb' && operation === 'put-item') {
   const pending = JSON.parse(arg('--item'));
-  if (pending.pk.S !== 'catalog') process.exit(1);
-  const path = join(home, 'catalog.json');
+  if (!['catalog', 'host'].includes(pending.pk.S)) process.exit(1);
+  const path = join(home, pending.pk.S + '.json');
   const previous = read(path);
   if (previous ? previous.version.S !== JSON.parse(arg('--expression-attribute-values'))[':old'].S
       : arg('--condition-expression') !== 'attribute_not_exists(pk)') process.exit(1);
@@ -209,6 +209,7 @@ test('a disposable Docker release publishes and serves through the packaged prod
   const release = { project: id, ...catalog[id] };
   const activation = randomUUID();
   await writeFile(join(cloud, 'host.json'), JSON.stringify({
+    version: { S: activation },
     lease: { S: JSON.stringify({ phase: 'active', startedAt: Date.now(), version: activation, activation, release }) },
   }));
   await docker('image', 'rm', tag);
@@ -239,6 +240,9 @@ test('a disposable Docker release publishes and serves through the packaged prod
   const diagnostics = await readFile(logs, 'utf8').catch(() => 'No host logs.');
   const providerErrors = await readFile(join(cloud, 'mock-errors.log'), 'utf8').catch(() => '');
   assert.equal((await request('/__ready'))?.status, 200, diagnostics + providerErrors);
+  const readLease = async () => JSON.parse(JSON.parse(await readFile(join(cloud, 'host.json'), 'utf8')).lease.S);
+  for (let attempt = 0; attempt < 20 && (await readLease()).lastActivity === undefined; attempt++) await pause(250);
+  assert.equal(typeof (await readLease()).lastActivity, 'number');
   assert.equal((await request('/app', { ...headers, [releaseHeader]: 'wrong-activation' }))?.status, 503);
   const response = await request('/app');
   assert.equal(response?.status, 200);

@@ -73,7 +73,7 @@ try {
     await copyFile(join(root, 'infra/host/fixture.mjs'), join(host, 'fixture.mjs'));
     for (const [directory, files] of [
       ['infra/host', ['managed.ts', 'loopback-bridge.ts', 'container-network.ts', 'network-dns.ts',
-        'network-policy.ts', 'network-relay.ts', 'outbound.ts', 'storage.ts', 'phm-managed.service', 'release-origin.ts', 'verify-release.ts', 'production-archive.ts']],
+        'network-policy.ts', 'network-relay.ts', 'outbound.ts', 'storage.ts', 'image-cache.ts', 'phm-managed.service', 'release-origin.ts', 'verify-release.ts', 'production-archive.ts']],
       ['infra/runtime', ['lease.ts', 'releases.ts', 'routing.ts']],
     ]) {
       await mkdir(join(host, directory), { recursive: true });

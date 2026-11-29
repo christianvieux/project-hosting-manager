@@ -25,8 +25,8 @@ app, the controller writes a lease to DynamoDB. A lease is the record of
 who holds the shared host, which release it can serve, and when the session
 must end. The lease prevents two apps from claiming the same host at once.
 
-EC2 is the virtual machine that runs Docker. It downloads the approved
-image from S3, AWS object storage, and starts the app. A private listener on
+EC2 is the virtual machine that runs Docker. It prepares the approved Docker image from S3 or its verified local cache and
+starts the app. A private listener on
 the host accepts requests for the pinned release. The proxy Lambda checks
 the lease and forwards browser traffic to that listener. The one-minute
 sweep checks for expired sessions and asks EC2 to stop when a session ends.
@@ -67,8 +67,14 @@ so each project has its own browser origin and cookie scope.
 
 ## Production execution
 
-The managed systemd service reads the lease and verifies the exact contract,
-archive, image, and source pin before startup. The shared Docker runtime
+The managed systemd service reads the lease and verifies the exact contract.
+On a cache miss it verifies the archive, image, and source pin before loading.
+On a hit, an owner-only record binds the exact contract and archive digests
+to the immutable image ID in Docker. The cache lives on the existing encrypted
+root volume alongside Docker. It retains up to three images and 2 GiB of
+aggregate Docker-reported image size, with a free-space reserve. Eviction
+removes only matching cache tags and receipts. Older releases can still be
+verified and loaded from S3. Application data and tmpfs secrets are separate. The shared Docker runtime
 uses a read-only filesystem, UID/GID 1000, resource limits, and a loopback-only
 Docker network namespace. A PHM bridge connects the app to a private Unix
 socket. Approved outbound releases share a dedicated loopback namespace
@@ -80,7 +86,10 @@ directory on the existing encrypted volume.
 
 App settings come from the approved contract. Declared SecureStrings are
 mounted read-only from a host tmpfs. The host role receives exact-parameter
-access. The host records bounded startup stages on its activation lease.
+access. The host records startup stages on its activation lease and reports
+phase timings in the systemd journal. Once the authenticated private origin
+passes readiness, the host conditionally records it for the same activation.
+The scheduled sweep still reconciles readiness and lease expiration.
 
 The proxy sends managed requests to the new private origin on port 8081, with
 a release and activation identity. The compatibility bootstrap and its recovery listener on port 8080 remain available. A stopped,

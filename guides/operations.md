@@ -280,7 +280,12 @@ alone does not grant catalog, lease, publication, or host access. HTTP
 If a release fails readiness, verify the source and image identity, startup
 permissions, declared settings, and health route. The controller and proxy
 log lifecycle events. An authorized operator can inspect
-`journalctl -b -u phm-managed.service` for managed startup stages. Production
+`journalctl -b -u phm-managed.service` for managed startup stages.
+Match `managed_runtime_initialized` and `managed_startup_timing` to the
+activation and distinguish cache hits from full archive retrieval and
+verification. Compare the lease reservation and browser navigation times
+for a complete cold-start measurement. Verify a first start and a cached
+start from stopped EC2 after an approved rollout. Production
 app logs are disabled for releases declaring secrets. Use the
 [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.

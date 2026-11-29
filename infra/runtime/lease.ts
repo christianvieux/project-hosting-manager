@@ -11,7 +11,8 @@ export const leaseLimits = (lease: Lease) => ({
   maxRuntimeMinutes: lease.release?.maxRuntimeMinutes ?? limits.maxRuntimeMinutes,
 });
 
-export type StartupStage = 'contract' | 'artifact' | 'configuration' | 'startup' | 'readiness' | 'failed';
+export const startupStages = ['contract', 'artifact', 'image', 'configuration', 'startup', 'readiness'] as const;
+export type StartupStage = typeof startupStages[number] | 'failed';
 
 export type Lease = {
   version: string;
@@ -44,7 +45,7 @@ export function isLive(lease: Lease | undefined, now: number): lease is Lease & 
     && lease.progress !== 'failed' && (lease.lastActivity !== undefined || now < lease.startedAt + bootLimit);
 }
 
-type LifecycleEvent = { event: string; reason?: string; starts?: number; day?: number };
+type LifecycleEvent = { event: string; reason?: string; starts?: number; day?: number; elapsedMs?: number };
 
 export function createController(
   store: LeaseStore,
@@ -89,7 +90,7 @@ export function createController(
       observe({ event: 'activation_reserved', starts: starts + 1, day });
       // Keep the lease on an ambiguous EC2 reply. The sweep reconciles the instance.
       await compute.start();
-      observe({ event: 'start_submitted' });
+      observe({ event: 'start_submitted', elapsedMs: now() - at });
       return 'accepted';
     },
     async shutdown(): Promise<void> {
@@ -142,4 +143,16 @@ export function isSameActivation(current: Lease | undefined, earlier: Lease, now
     && current.release?.project === earlier.release?.project
     && current.release?.archiveSha256 === earlier.release?.archiveSha256
     && current.release?.contractSha256 === earlier.release?.contractSha256;
+}
+
+export function managedStartupUpdate(current: Lease | undefined, activation: Lease, now: number,
+  progress: StartupStage | 'ready'): Lease | undefined {
+  if (!isLive(current, now) || !isSameActivation(current, activation, now)) return;
+  if (progress === 'ready') {
+    if (current.lastActivity === undefined) return { ...current, version: randomUUID(), lastActivity: now, progress: 'readiness' };
+    return;
+  }
+  const previousStage = startupStages.findIndex(stage => stage === current.progress);
+  if (progress !== 'failed' && (current.lastActivity !== undefined || startupStages.indexOf(progress) <= previousStage)) return;
+  return { ...current, version: randomUUID(), progress };
 }
