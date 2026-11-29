@@ -290,10 +290,26 @@ permissions, declared settings, and health route. The controller and proxy
 log lifecycle events. An authorized operator can inspect
 `journalctl -b -u phm-managed.service` for managed startup stages.
 Match `managed_runtime_initialized` and `managed_startup_timing` to the
-activation and distinguish cache hits from full archive retrieval and
-verification. Compare the lease reservation and browser navigation times
-for a complete cold-start measurement. Verify a first start and a cached
-start from stopped EC2 after an approved rollout. Production
-app logs are disabled for releases declaring secrets. Use the
+lease's `startedAt` timestamp. Take both a first start and a cached start
+from stopped EC2 after an approved rollout. Time the visitor navigation,
+lease reservation, recorded `readyAt`, and first useful app content.
+The launcher emits a `phm:redirect` browser performance mark when it
+opens the app. Capture it before navigation clears the launcher document.
+
+Use a scoped read-only host diagnostic after the app opens. The following
+commands distinguish guest boot from Docker initialization and PHM work.
+
+```sh
+systemd-analyze time
+systemd-analyze critical-chain phm-managed.service
+systemctl show docker.service -p ExecMainStartTimestampMonotonic -p ActiveEnterTimestampMonotonic
+journalctl -b -u phm-managed.service --no-pager
+```
+
+Compute launch and lease retrieval are included in the host's
+`compute_runtime` time. Cache hits skip archive retrieval and full
+verification. Secret retrieval, network setup, and storage preparation
+run concurrently. Use total configuration time for the critical path.
+Application logs are disabled for releases declaring secrets. Use the
 [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.

@@ -63,12 +63,13 @@ browser POST for a published project. The lease keeps start counts for diagnosti
 Boot gets five minutes, application inactivity gets 20 minutes from readiness,
 and maximum runtime gets 60 minutes from activation. Successful app requests
 can refresh idle at most once a minute. EventBridge Scheduler invokes the
-sweep every minute. During a live startup lease, the sweep queues a probe in
-the existing VPC proxy. The proxy checks the lease version and deadline,
-requires HTTP 200, and conditionally records first readiness. Browser status
-can record it sooner. Requests to `/app` wait for that first successful
-probe. A scheduled probe cannot extend idle time or reopen a stopped session.
-Sweeps reconcile unexpected EC2 stops after readiness.
+sweep every minute. The managed host publishes initial readiness after the
+authenticated private origin passes its health check. It writes conditionally
+for the same activation and deadline. During an unready lease, the sweep
+can still queue a recovery probe in the existing VPC proxy. Requests to
+`/app` wait for recorded readiness. A scheduled probe cannot extend idle
+time or reopen a stopped session. Sweeps reconcile unexpected EC2 stops
+after readiness.
 The host is configured to request a local poweroff after 65 minutes, even
 if the controller is unavailable. EC2 CPU credits are in Standard mode. The three functions share
 the account's ten regional Lambda executions. API Gateway targets 8 requests/s
