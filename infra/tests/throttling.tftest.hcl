@@ -47,7 +47,7 @@ run "launch_throttling" {
         for route in aws_apigatewayv2_stage.phm.route_settings :
         startswith(route.route_key, "POST")
         ? route.throttling_rate_limit == 0.1 && route.throttling_burst_limit == 1
-        : route.throttling_rate_limit == 2 && route.throttling_burst_limit == 4
+        : route.throttling_rate_limit == 8 && route.throttling_burst_limit == 10
       ])
     )
     error_message = "Activation routes must have stricter throttles than the other routes."

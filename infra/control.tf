@@ -173,8 +173,8 @@ resource "aws_apigatewayv2_stage" "phm" {
     if startswith(key, "POST /__phm/") || startswith(key, "ANY /app") }
     content {
       route_key              = route_settings.key
-      throttling_burst_limit = route_settings.value ? 1 : 4
-      throttling_rate_limit  = route_settings.value ? 0.1 : 2
+      throttling_burst_limit = route_settings.value ? 1 : 10
+      throttling_rate_limit  = route_settings.value ? 0.1 : 8
     }
   }
   depends_on = [aws_apigatewayv2_route.phm]
