@@ -132,7 +132,8 @@ async function runActivation(lease: Lease, docker: DockerCommand, marker: string
   let writing: Promise<void> | undefined;
   const elapsed = () => Date.now() - lease.startedAt!;
   const timing = (phase: string, ms: number, fields: object = {}) => console.info(JSON.stringify({
-    event: 'managed_startup_timing', project: release.project, phase, elapsedMs: elapsed(), durationMs: Math.round(ms), ...fields,
+    event: 'managed_startup_timing', project: release.project, phase, startedAt: lease.startedAt,
+    elapsedMs: elapsed(), durationMs: Math.round(ms), ...fields,
   }));
   timing('compute_runtime', elapsed(), { hostUptimeMs: Math.round(uptime() * 1000) });
   let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;

@@ -116,14 +116,15 @@ export async function prepareVerifiedImage({ docker, directory, archive, contrac
   await docker(['image', 'load', '--input', verified.path], signal);
   const metadata = await inspect(docker, verified.tag);
   if (!verified.imageIds.includes(metadata.image)) throw new Error('Loaded image differs from the contract.');
-  if (metadata.size > maxBytes) return metadata.image;
+  const retainable = metadata.size <= maxBytes;
   let used = retained.reduce((bytes, entry) => bytes + entry.size, 0);
   for (const entry of [...retained]) {
-    if (used + metadata.size <= maxBytes && await free() >= reserve) break;
+    if ((!retainable || used + metadata.size <= maxBytes) && await free() >= reserve) break;
     await evict(entry);
     used -= entry.size;
   }
   if (await free() < reserve) throw new Error('Insufficient disk after loading the managed image.');
+  if (!retainable) return metadata.image;
 
   // Write the receipt first. Interruption before tagging leaves an inert
   // receipt, which the next activation removes when the tag is absent.
