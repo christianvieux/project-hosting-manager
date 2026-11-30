@@ -78,8 +78,13 @@ test('native registration, exact approval, health, diagnostics and stop use the 
   await assert.rejects(phm('start', id), /Review the contract/);
   await phm('validate', id);
   await phm('approve', id);
+  const settings = join(home, 'state', 'console', 'environment');
+  await mkdir(settings, { recursive: true });
+  await writeFile(join(settings, id + '.json'), '{"FIXTURE_MESSAGE":"saved workspace setting"}', { mode: 0o600 });
+  const fromWorkspace = cli(home, { FIXTURE_MESSAGE: undefined });
+  assert.match(await fromWorkspace('doctor', id), /stopped/);
   assert.match(await phm('start', id), /ready at/);
-  assert.equal((await (await fetch(`http://127.0.0.1:${port}/app`)).json()).message, 'disposable');
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/app`)).json()).message, 'saved workspace setting');
   assert.match(await phm('status', id), /ready/);
   assert.match(await phm('doctor', id), /ready/);
   assert.match(await phm('logs', id), /application server started/);

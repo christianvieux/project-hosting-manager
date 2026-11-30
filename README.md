@@ -22,7 +22,7 @@ npm run console
 ```
 
 Set a password of at least 14 characters when prompted. Open
-[PHM Console](http://phm.localhost:4427/) and sign in. In **Local → Contract editor**,
+[PHM Console](http://127.0.0.1:4427/) and sign in. In **Local → Contract editor**,
 import `workspace/packaging/hello/contract.native.json`, validate it, and
 choose **Register application**. In **Applications**, review the contract and
 the example source, approve it, and choose **Start locally**.

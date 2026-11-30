@@ -35,8 +35,9 @@ npm run phm -- stop hello
 
 The curl command returns `Hello from PHM.` while the app is ready. Native
 lifecycle limits also stop an expired run. A direct local Docker launch is
-a manual session until stopped. For required ordinary settings, export
-the names declared in the contract before starting. Set `local: true` on
+a manual session until stopped. The CLI and Console read the same saved
+ordinary settings and use the shell environment for values absent from
+the workspace. Set `local: true` on
 secret references you want locally and place their values in
 `workspace/secrets/<id>/<NAME>` with mode `0600`. Keep local settings and
 credentials out of the build context.

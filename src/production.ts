@@ -65,7 +65,7 @@ function viewLease(lease: Lease, now: number) {
   };
 }
 
-function viewHost(raw: string | undefined, now: number) {
+export function viewHost(raw: string | undefined, now: number) {
   if (raw === undefined) return { phase: 'idle', ready: false };
   const row: HostRow = JSON.parse(raw);
   if (!shared(row)) return viewLease(row, now);

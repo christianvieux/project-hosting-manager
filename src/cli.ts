@@ -137,7 +137,8 @@ async function execute(command: string, id: string | undefined, extra: string[])
     if (record && ['build', 'start', 'status', 'doctor', 'stop', 'logs', 'cleanup'].includes(command)
         && (record.contract.runtime.driver || command !== 'build')) {
       const op = command as Parameters<typeof portable>[1];
-      console.log(id + ' ' + await portable(record, op));
+      const { localSettings } = await import('./console/apps.ts');
+      console.log(id + ' ' + await portable(record, op, { settings: await localSettings(record.contract) }));
       return;
     }
   }

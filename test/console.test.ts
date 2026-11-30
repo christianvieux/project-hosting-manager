@@ -522,3 +522,44 @@ test('production Console reports shared applications and scopes lifecycle reques
   await assert.rejects(client.control('stop', 'second'), /require the shared production runtime/);
   assert.equal(requests.length, 4);
 });
+
+test('local shared review accepts scoped start and blocks cloud operations', async t => {
+  const { makeConsole } = await import('../src/console/server.ts');
+  const home = await mkdtemp(join(tmpdir(), 'phm-review-console-'));
+  const previous = process.env.PHM_HOME;
+  process.env.PHM_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PHM_HOME;
+    else process.env.PHM_HOME = previous;
+    await rm(home, { force: true, recursive: true });
+  });
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const actions: [string, string | undefined][] = [];
+  const { server, origin } = await makeConsole(address.port, async () => true, {
+    async status() { return { checkedAt: Date.now(), configured: true, connection: { value: 'Connected' } }; },
+    async control(operation, id) { actions.push([operation, id]); return 'Accepted'; },
+  });
+  server.listen(address.port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const headers = { origin, 'x-phm-console': '1', 'content-type': 'application/json' };
+  const login = await fetch(origin + '/api/login', { method: 'POST', headers, body: JSON.stringify({ password: 'fixture' }) });
+  const { csrf, review } = await login.json();
+  assert.equal(review, true);
+  const cookie = login.headers.getSetCookie()[0].split(';', 1)[0];
+  const post = (body: object) => fetch(origin + '/api/operation', { method: 'POST',
+    headers: { ...headers, cookie, 'x-phm-csrf': csrf }, body: JSON.stringify(body) });
+  assert.equal((await post({ operation: 'publish', id: 'test-app' })).status, 400);
+  assert.equal((await post({ operation: 'production-stop', id: 'test-app' })).status, 400);
+  assert.equal((await post({ operation: 'activate', id: 'test-app' })).status, 202);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const jobs = await fetch(origin + '/api/jobs', { headers: { cookie, 'x-phm-console': '1' } }).then(r => r.json());
+    if (jobs[0]?.state === 'succeeded') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(actions, [['start', 'test-app']]);
+});
