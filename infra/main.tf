@@ -60,6 +60,22 @@ variable "enable_managed_catalog" {
   default = false
 }
 
+variable "enable_shared_host" {
+  type        = bool
+  default     = false
+  description = "Enable concurrent application sessions after installing the shared managed host and watchdog."
+}
+
+variable "host_application_memory_mib" {
+  type        = number
+  default     = 640
+  description = "Managed application memory budget after reserving memory for the guest and Docker. This setting does not resize EC2."
+  validation {
+    condition     = var.host_application_memory_mib >= 352 && var.host_application_memory_mib <= 8192 && floor(var.host_application_memory_mib) == var.host_application_memory_mib
+    error_message = "Use a whole application memory budget from 352 to 8192 MiB."
+  }
+}
+
 variable "lambda_bundle_path" {
   type        = string
   default     = null

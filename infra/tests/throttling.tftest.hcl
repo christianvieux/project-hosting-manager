@@ -93,7 +93,15 @@ run "managed_runtime_wiring" {
   command = plan
   variables {
     enable_managed_catalog     = true
+    enable_shared_host         = true
     managed_host_bundle_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  assert {
+    condition = alltrue([
+      for fn in aws_lambda_function.phm :
+      fn.environment[0].variables.PHM_SHARED_HOST == "1" && fn.environment[0].variables.PHM_HOST_MEMORY_MIB == "640"
+    ])
+    error_message = "Shared mode must configure every control-plane function with the same host budget."
   }
   override_resource {
     target          = aws_security_group.host

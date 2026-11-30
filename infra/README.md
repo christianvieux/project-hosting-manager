@@ -56,7 +56,9 @@ platform.
 [VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
 [CloudFront failover](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html)
 
-A conditional DynamoDB lease permits one launch at a time. API Gateway
+Shared mode stores independent application sessions and reservations in one
+conditional DynamoDB item. Legacy deployments retain an exclusive lease.
+API Gateway
 throttles launches. Administrative activation and stop require a high-entropy
 token and a same-origin POST. Public activation requires a same-origin
 browser POST for a published project. The lease keeps start counts for diagnostics.
@@ -70,17 +72,17 @@ can still queue a recovery probe in the existing VPC proxy. Requests to
 `/app` wait for recorded readiness. A scheduled probe cannot extend idle
 time or reopen a stopped session. Sweeps reconcile unexpected EC2 stops
 after readiness.
-The host is configured to request a local poweroff after 65 minutes, even
-if the controller is unavailable. EC2 CPU credits are in Standard mode. The three functions share
+The legacy host watchdog requests poweroff after 65 minutes. With the
+shared managed host installed, the watchdog checks shared shutdown
+eligibility every minute and bounds prolonged state-read outages. EC2 CPU credits are in Standard mode. The three functions share
 the account's ten regional Lambda executions. API Gateway targets 8 requests/s
 with burst 10 on each app route for page, asset, and API requests. It targets
 1 request/s with burst 2 for launcher/status,
 and 0.1 requests/s with burst 1 for start and stop. The launcher asks the
 operator to wait on API throttling. POST retries remain an operator decision.
 These are best-effort limits. Public traffic can exhaust shared Lambda capacity and
-delay the sweep. Each minute brings a fresh sweep. The 65-minute systemd
-timer is enabled before provisioning and requests a local poweroff, which
-EC2 maps to stop. A host or cloud-init failure before the timer is enabled
+delay the sweep. Each minute brings a fresh sweep. The independent systemd
+watchdog can request local poweroff, which EC2 maps to stop. A host or cloud-init failure before the timer is enabled
 can defeat that fallback. Check the active timer and stop behavior in the
 first approved deployment. Logs expire after seven days. Authorized direct
 starts are reconciled by the lease sweep.

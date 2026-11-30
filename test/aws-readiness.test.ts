@@ -82,7 +82,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
         if (specifier === '@aws-sdk/client-dynamodb') return { url: dynamodb, shortCircuit: true };
         if (specifier === '@aws-sdk/client-ec2') return { url: ec2, shortCircuit: true };
         if (specifier === '@aws-sdk/client-lambda') return { url: lambda, shortCircuit: true };
-        if (['./lease.mjs', './routing.mjs', './releases.mjs', './public.mjs'].includes(specifier)) {
+        if (['./lease.mjs', './routing.mjs', './releases.mjs', './public.mjs', './shared-host.mjs'].includes(specifier)) {
           return nextResolve(specifier.replace(/\.mjs$/, '.ts'), context);
         }
       }

@@ -24,10 +24,17 @@ unit=/etc/systemd/system/phm-managed.service
 settings=/etc/phm-managed.env
 previous=$(readlink "$root/current" || true)
 switching=false
+watchdog=false
 recover() {
   code=$?
   if [[ $code -ne 0 && $switching == true ]]; then
     systemctl disable --now phm-managed.service || true
+    if [[ $watchdog == true ]]; then
+      systemctl stop phm-watchdog.timer phm-watchdog.service || true
+      for file in phm-watchdog.timer phm-watchdog.service; do
+        install -m 0644 "$candidate/$file" "/etc/systemd/system/$file"
+      done
+    fi
     if [[ -n $previous && -f $candidate/previous-unit && -f $candidate/previous-env ]]; then
       ln -sfn "$previous" "$root/.next"
       mv -Tf "$root/.next" "$root/current"
@@ -39,6 +46,7 @@ recover() {
       rm -f -- "$root/current" "$unit" "$settings"
       systemctl daemon-reload
     fi
+    if [[ $watchdog == true ]]; then systemctl enable --now phm-watchdog.timer || true; fi
   fi
   rm -rf -- "$candidate"
   rm -f -- "$env_file" "$root/.next"
@@ -70,6 +78,17 @@ rm -f -- "$root/.next"
 ln -s "$digest" "$root/.next"
 mv -Tf "$root/.next" "$root/current"
 install -m 0644 "$root/$digest/infra/host/phm-managed.service" "$unit"
+if [[ -f $root/$digest/infra/host/phm-watchdog.timer ]]; then
+  for file in phm-watchdog.timer phm-watchdog.service; do
+    cp "/etc/systemd/system/$file" "$candidate/$file"
+  done
+  watchdog=true
+  systemctl stop phm-watchdog.timer phm-watchdog.service
+  for file in phm-watchdog.timer phm-watchdog.service; do
+    install -m 0644 "$root/$digest/infra/host/$file" "/etc/systemd/system/$file"
+  done
+fi
 mv -f -- "$env_file" "$settings"
 systemctl daemon-reload
 systemctl enable --now phm-managed.service
+if [[ $watchdog == true ]]; then systemctl enable --now phm-watchdog.timer; fi

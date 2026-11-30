@@ -123,8 +123,12 @@ if (service === 's3api' && operation === 'put-object') {
   if (!['catalog', 'host'].includes(pending.pk.S)) process.exit(1);
   const path = join(home, pending.pk.S + '.json');
   const previous = read(path);
-  if (previous ? previous.version.S !== JSON.parse(arg('--expression-attribute-values'))[':old'].S
-      : arg('--condition-expression') !== 'attribute_not_exists(pk)') process.exit(1);
+  const values = args.includes('--expression-attribute-values') ? JSON.parse(arg('--expression-attribute-values')) : {};
+  if (previous ? previous.version.S !== (values[':old'] ?? values[':v'])?.S
+      : arg('--condition-expression') !== 'attribute_not_exists(pk)') {
+    console.error('ConditionalCheckFailedException');
+    process.exit(1);
+  }
   fs.writeFileSync(path, JSON.stringify(pending));
 } else if (service === 'ssm' && operation === 'get-parameter') {
   if (!arg('--name').endsWith('/FIXTURE_VALUE')) process.exit(1);
@@ -252,8 +256,8 @@ test('a disposable Docker release publishes and serves through the packaged prod
   await phm('unpublish', id);
   assert.equal((await request('/app'))?.status, 200);
   await writeFile(join(cloud, 'host.json'), JSON.stringify({ lease: { S: JSON.stringify({ phase: 'stopping' }) } }));
-  for (let attempt = 0; attempt < 30 && await request('/app'); attempt++) await pause(500);
-  assert.equal(await request('/app'), undefined);
+  for (let attempt = 0; attempt < 30 && (await request('/app'))?.status === 200; attempt++) await pause(500);
+  assert.equal((await request('/app'))?.status, 503);
   for (let attempt = 0; attempt < 30 && await docker('ps', '-aq', '--filter', 'name=^/phm-managed$'); attempt++) await pause(500);
   assert.equal(await docker('ps', '-aq', '--filter', 'name=^/phm-managed$'), '');
   await phm('publish', id, archive);

@@ -172,19 +172,56 @@ npm run phm -- activate "$id"
 npm run phm -- production-status
 ```
 
-Activation starts billable capacity when the shared host is free. Wait for
-readiness, then open the published visitor URL or the applicable operator
-`/app` route. Wait for a busy lease to clear before trying again. API Gateway
-throttles requests and PHM permits repeated sessions throughout the day.
+The first accepted application starts billable EC2 capacity. Additional
+applications can start when the shared host has sufficient capacity. Wait for
+readiness, then open the visitor URL or the operator `/app` route.
 
 ```sh
 npm run phm -- production-stop
 npm run phm -- production-status
 ```
 
-Shutdown is asynchronous. Wait for an idle lease and confirm EC2 is
-stopped. If the profile lacks lease access, use the existing launcher and
-a separately authorized EC2 check.
+Shutdown is asynchronous. With shared mode enabled, an unscoped shutdown
+requests cleanup for all sessions. Wait for EC2 to stop after cleanup.
+If the profile lacks state access, use the existing launcher and a
+separately authorized EC2 check.
+
+## Enable shared production sessions
+
+Schedule a maintenance window and drain all managed and compatibility
+sessions. Record the installed bundle hashes, instance configuration,
+catalog and idle host items, watchdog units, and current app data backups.
+Preserve the existing instance and encrypted root volume.
+
+Install the reviewed managed host bundle and its watchdog using the in-place
+runbook. Confirm the host service and timer before enabling
+`enable_shared_host` on the Lambda stack. Supply a measured
+`host_application_memory_mib` budget appropriate to the instance. Start
+with one managed release, verify cleanup and host shutdown, then verify
+parallel starts on the existing visitor hostnames. After updating the
+controller, set `PHM_SHARED_HOST=1` in the publishing terminal or Console
+process to record the exact memory, outbound, and persistent storage
+profile for admission when republishing approved contracts. Existing
+catalog entries use the maximum profile.
+
+For an existing persistent app, verify its stopped database backup and size
+before its first shared-mode activation. PHM copies
+`state/persistent/<id>` into `state/volumes/<id>.ext4` on the same encrypted
+disk. It preallocates 256 MiB and mounts the filesystem at
+`state/volumes/<id>`. Check data and application integrity after the first
+start and restart. The old directory is a migration input once the image
+exists, and current writes live in the image.
+
+To roll back, prevent starts, drain all sessions, and stop EC2 after backing
+up the new filesystems. Before restoring an older runtime, copy current app
+data from each ext4 image into its former directory with the
+application stopped. Verify database integrity and UID/GID 1000 ownership.
+Keep the image and prior data copy until the restored app passes checks.
+Restore the previous Lambda and host bundles, watchdog units, and idle host
+item. If the previous Lambda catalog reader predates resource metadata,
+restore its catalog shape by removing the `resources` field from republished
+entries and retain their immutable digests and public settings. Confirm
+hostname routing, readiness, and shutdown against one release first.
 
 ### Update, roll back, or unpublish
 
@@ -228,13 +265,13 @@ are outside this workflow.
 Publish with `npm run phm -- publish "$id" "$archive" --public` only when
 anonymous visitor launches are approved. A ready release opens directly.
 Opening a stopped demo in a visible browser submits a same-origin launch
-POST. **Start demo** remains available as a fallback when the server is
-idle. GET and HEAD requests, link previews that do not run a visible page,
+POST. **Start demo** remains available when the application can start.
+GET and HEAD requests, link previews that do not run a visible page,
 and status checks do not reserve the host. The launcher follows recorded
 startup stages and elapsed time, shares recent status and launch attempts
-across tabs on the same hostname, and opens the app on readiness. A busy
-host continues serving its current session. Status checks do not extend
-the session. Use the [local preview](development.md#preview-the-public-visitor-launcher)
+across tabs on the same hostname, and opens the app on readiness. A full
+host keeps serving its active applications. Status checks preserve their
+deadlines. Use the [local preview](development.md#preview-the-public-visitor-launcher)
 before rollout.
 The environment uses a wildcard project-domain API mapping and one wildcard
 DNS CNAME, such as `*.projects.example.com`. An approved release published

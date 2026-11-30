@@ -6,6 +6,7 @@ import { createController, isLive, isSameActivation, recordReadyOrActivity } fro
 import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort } from './releases.mjs';
 import { authorized, forward, json } from './routing.mjs';
 import { createVisitor, projectFromHost, projectStatus, redirect } from './public.mjs';
+import { appStore, canReserve, createSharedController, defaultCapacity, projectLease, shared } from './shared-host.mjs';
 
 const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG, PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN } = process.env;
 const ddb = new DynamoDBClient({ maxAttempts: 1 });
@@ -52,7 +53,27 @@ const compute = {
     await send(ec2, new StopInstancesCommand({ InstanceIds: [INSTANCE] }));
   },
 };
-const controller = createController(store, compute, Date.now, audit);
+const sharedEnabled = process.env.PHM_SHARED_HOST === '1';
+const memoryMiB = Number(process.env.PHM_HOST_MEMORY_MIB ?? defaultCapacity.memoryMiB);
+if (!Number.isInteger(memoryMiB) || memoryMiB < 352 || memoryMiB > 8192) throw new Error('Invalid PHM host memory budget.');
+const host = createSharedController(store, compute, { ...defaultCapacity, memoryMiB });
+const legacyBusy = Symbol('shared host is busy');
+const controller = createController({
+  async read() {
+    const row = await store.read();
+    if (shared(row) && row.phase !== 'idle') throw legacyBusy;
+    return row;
+  },
+  replace: store.replace,
+}, compute, Date.now, audit);
+async function activate(release) {
+  try {
+    return sharedEnabled && release?.contractSha256 ? await host.activate(release) : await controller.activate(release);
+  } catch (error) {
+    if (error === legacyBusy) return 'busy';
+    throw error;
+  }
+}
 function bundledReleaseCatalog() {
   try {
     return readFileSync(new URL('./release-catalog.json', import.meta.url), 'utf8');
@@ -74,12 +95,18 @@ const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8
 
 const visitorPage = readFileSync(new URL('./visitor.html', import.meta.url), 'utf8');
 const projectHost = event => projectFromHost(event.requestContext?.domainName, PHM_PROJECT_DOMAIN);
-const describeProject = (id, entry, lease) => {
+const describeProject = (id, entry, row) => {
   const now = Date.now();
-  return projectStatus(id, entry, lease, isLive(lease, now), now);
+  const lease = projectLease(row, id);
+  const status = projectStatus(id, entry, lease, isLive(lease, now), now);
+  if (status.state === 'sleeping' && entry?.public && shared(row)) {
+    if (row.phase === 'stopping') return { project: id, state: 'stopping' };
+    if (!canReserve(row, entry.release)) return { project: id, state: 'capacity' };
+  }
+  return status;
 };
 const visitor = createVisitor(visitorPage, async (project, entry) => describeProject(project, entry, await store.read()),
-  async project => (await currentCatalog()).get(project), controller.activate,
+  async project => (await currentCatalog()).get(project), activate,
   error => reportError('visitor_control_failed', error));
 
 async function portfolioStatus(event, project) {
@@ -124,14 +151,23 @@ export async function control(event) {
   if (!authorized(event, PROJECT_HOST, ACTIVATE_HASH)) return json(403, { code: 'ACTIVATION_DENIED', error: 'activation denied' });
   try {
     if (event.rawPath === '/__phm/stop') {
-      await controller.shutdown();
+      const project = event.headers?.['x-phm-project'];
+      const row = await store.read();
+      if (shared(row)) await host.shutdown(project);
+      else if (!project || project === (row?.release?.project ?? legacyProject)) {
+        await controller.shutdown();
+      }
       return json(202, { state: 'stopping' });
     }
     if (event.rawPath === '/__phm/start') {
       const project = event.headers?.['x-phm-project'];
       const target = chooseRelease(project === undefined || project === legacyProject ? releases : await currentCatalog(), project);
       if (!target) return json(404, { code: 'APPLICATION_UNAVAILABLE', error: 'application unavailable' });
-      const result = await controller.activate(target.release);
+      const restart = event.headers?.['x-phm-restart'] === '1';
+      if (restart && (!sharedEnabled || !target.release?.contractSha256)) {
+        return json(409, { state: 'busy' });
+      }
+      const result = restart ? await host.activate(target.release, true) : await activate(target.release);
       return json(result === 'accepted' ? 202 : 409, { state: result });
     }
     return json(404, { error: 'not found' });
@@ -143,6 +179,7 @@ export async function control(event) {
 
 export async function sweep() {
   try {
+    if (shared(await store.read())) return await host.sweep();
     await controller.sweep(async (version) => {
       await send(lambda, new InvokeCommand({
         FunctionName: PROXY_FUNCTION,
@@ -151,6 +188,7 @@ export async function sweep() {
       }));
     });
   } catch (error) {
+    if (error === legacyBusy) return;
     reportError('sweep_failed', error);
     throw error;
   }
@@ -169,10 +207,12 @@ export async function proxy(event) {
   if (project && event.rawPath === '/__phm/status') return json(404, { error: 'not found' });
   const status = !scheduled && event.rawPath === '/__phm/status' && event.requestContext.http.method === 'GET';
   try {
-    const lease = await store.read();
+    const row = await store.read();
+    const selected = project ?? (status && new URLSearchParams(event.rawQueryString).get('project') || undefined);
+    const lease = projectLease(row, selected);
     if (project) {
       const entry = (await currentCatalog()).get(project);
-      const result = describeProject(project, entry, lease);
+      const result = describeProject(project, entry, row);
       const readOnly = ['GET', 'HEAD'].includes(event.requestContext.http.method);
       if (!readOnly && event.headers?.origin !== 'https://' + event.requestContext.domainName) {
         return json(403, { error: 'same-origin request required' });
@@ -198,6 +238,8 @@ export async function proxy(event) {
       ...(project && { originHost: PROJECT_HOST, appHost: event.requestContext.domainName }),
     };
     const port = target.release?.contractSha256 ? managedOriginPort : 8080;
+    const sessionProject = project ?? lease.release?.project;
+    const app = shared(row) ? appStore(store, sessionProject) : store;
     if (scheduled || status) {
       let reason = 'unexpected_http_status';
       const response = await forward({
@@ -207,16 +249,16 @@ export async function proxy(event) {
         if (scheduled) audit({ event: 'readiness_failed', status: response.statusCode, reason });
         return scheduled ? undefined : json(200, { state: waiting(lease) });
       }
-      if (!await recordReadyOrActivity(store, lease, Date.now(), false)) {
+      if (!await recordReadyOrActivity(app, lease, Date.now(), false)) {
         if (scheduled) {
           audit({ event: 'readiness_write_skipped', reason: 'lease_changed_or_expired' });
           return;
         }
-        const current = await store.read();
+        const current = await app.read();
         const ready = isSameActivation(current, lease, Date.now()) && current?.lastActivity !== undefined;
         return ready ? readyStatus(target.release) : json(200, { state: waiting(current) });
       }
-      if (target.origin && !isSameActivation(await store.read(), lease, Date.now())) {
+      if (target.origin && !isSameActivation(await app.read(), lease, Date.now())) {
         return scheduled ? undefined : json(200, { state: 'unavailable' });
       }
       if (lease.lastActivity === undefined) audit({ event: 'readiness_recorded', source: scheduled ? 'sweep' : 'status' });
@@ -224,11 +266,11 @@ export async function proxy(event) {
     }
     if (lease.lastActivity === undefined) return json(503, { state: 'starting', launcher: '/' });
     const response = await forward(event, PRIVATE_IP, port, undefined, origin);
-    if (target.origin && !isSameActivation(await store.read(), lease, Date.now())) {
+    if (target.origin && !isSameActivation(await app.read(), lease, Date.now())) {
       return json(503, { error: 'application unavailable' });
     }
     if (response.statusCode >= 200 && response.statusCode < 400) {
-      await recordReadyOrActivity(store, lease, Date.now(), true);
+      await recordReadyOrActivity(app, lease, Date.now(), true);
     }
     return response;
   } catch (error) {

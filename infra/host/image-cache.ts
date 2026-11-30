@@ -55,11 +55,14 @@ async function entries(directory: string): Promise<Entry[]> {
 
 // One systemd service owns the directory and the cache tag namespace. Never
 // remove an image by ID, force an untag, or prune the shared Docker store.
-export async function prepareVerifiedImage({ docker, directory, archive, contract, signal, retrieve, observe }: {
+export async function prepareVerifiedImage({ docker, directory, archive, contract, signal, retrieve, observe,
+  protectedImages = new Set<string>() }: {
   docker: DockerCommand; directory: string; archive: string; contract: string; signal: AbortSignal;
   retrieve: () => Promise<{ path: string; tag: string; imageIds: string[]; marker: string }>;
   observe: (stage: 'retrieve' | 'load', hit: boolean) => void;
+  protectedImages?: ReadonlySet<string>;
 }) {
+  signal.throwIfAborted();
   if (!digest.test(archive) || !digest.test(contract)) throw new Error('Invalid verified image cache key.');
   const tag = tagFor(archive);
   const dockerRoot = (await docker(['info', '--format', '{{.DockerRootDir}}'], signal)).trim();
@@ -90,7 +93,7 @@ export async function prepareVerifiedImage({ docker, directory, archive, contrac
       }
       for (const entry of [...retained]) {
         if (await free() >= reserve) break;
-        if (entry !== previous) await evict(entry);
+        if (entry !== previous && !protectedImages.has(entry.archive)) await evict(entry);
       }
       if (await free() < reserve) throw new Error('Insufficient disk for the managed release.');
       await utimes(previous.path, new Date(), new Date());
@@ -104,9 +107,11 @@ export async function prepareVerifiedImage({ docker, directory, archive, contrac
 
   for (const entry of [...retained]) {
     if (await free() >= reserve + 768 * MiB && retained.length < maxEntries) break;
-    await evict(entry);
+    if (!protectedImages.has(entry.archive)) await evict(entry);
   }
-  if (await free() < reserve + 768 * MiB) throw new Error('Insufficient disk for the managed archive.');
+  if (retained.length >= maxEntries || await free() < reserve + 768 * MiB) {
+    throw new Error('Insufficient disk for the managed archive.');
+  }
   observe('retrieve', false);
   const verified = await retrieve();
   signal.throwIfAborted();
@@ -120,11 +125,12 @@ export async function prepareVerifiedImage({ docker, directory, archive, contrac
   let used = retained.reduce((bytes, entry) => bytes + entry.size, 0);
   for (const entry of [...retained]) {
     if ((!retainable || used + metadata.size <= maxBytes) && await free() >= reserve) break;
+    if (protectedImages.has(entry.archive)) continue;
     await evict(entry);
     used -= entry.size;
   }
   if (await free() < reserve) throw new Error('Insufficient disk after loading the managed image.');
-  if (!retainable) return metadata.image;
+  if (!retainable || used + metadata.size > maxBytes) return metadata.image;
 
   // Write the receipt first. Interruption before tagging leaves an inert
   // receipt, which the next activation removes when the tag is absent.

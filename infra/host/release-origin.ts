@@ -1,9 +1,9 @@
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { isIPv4 } from 'node:net';
 import { activationIdentity, releaseIdentity, type Release } from '../runtime/releases.ts';
 import { appHostHeader, bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
 
-export function createReleaseOrigin(release: Release, publicHost: string, backend: number | string,
+export function releaseOrigin(release: Release, publicHost: string, backend: number | string,
   activation?: string, ready?: () => Promise<boolean>) {
   const releaseId = releaseIdentity(release.project, release.archiveSha256);
   const identity = activation === undefined ? releaseId : activationIdentity(releaseId, activation);
@@ -14,7 +14,7 @@ export function createReleaseOrigin(release: Release, publicHost: string, backen
   if (host?.origin !== `https://${publicHost}` || !validBackend) {
     throw new Error('Invalid managed origin settings.');
   }
-  return createServer({ requestTimeout: 5_000, headersTimeout: 2_000 }, async (req, res) => {
+  const handle: RequestListener = async (req, res) => {
     if (req.headers[releaseHeader] !== identity || req.headers.host !== publicHost
         || !req.method || !req.url) {
       res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end('Application unavailable');
@@ -63,7 +63,32 @@ export function createReleaseOrigin(release: Release, publicHost: string, backen
     } catch {
       res.writeHead(503, { connection: 'close' }).end('Application unavailable');
     }
-  });
+  };
+  return { identity, handle };
+}
+
+const serverOptions = { requestTimeout: 5_000, headersTimeout: 2_000 };
+
+export function createReleaseOrigin(...args: Parameters<typeof releaseOrigin>) {
+  return createServer(serverOptions, releaseOrigin(...args).handle);
+}
+
+export function createSharedOrigin() {
+  const routes = new Map<string, RequestListener>();
+  return {
+    server: createServer(serverOptions, (req, res) => {
+      const key = req.headers[releaseHeader];
+      const route = typeof key === 'string' ? routes.get(key) : undefined;
+      if (route) route(req, res);
+      else res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end('Application unavailable');
+    }),
+    register(...args: Parameters<typeof releaseOrigin>) {
+      const { identity, handle } = releaseOrigin(...args);
+      if (routes.has(identity)) throw new Error('Managed origin identity is already registered.');
+      routes.set(identity, handle);
+      return () => { routes.delete(identity); };
+    },
+  };
 }
 
 if (import.meta.main) {

@@ -33,8 +33,9 @@ for Terraform validation with a mock provider.
 
 From the PHM checkout, run `npm run preview:visitor` with Node.js 24.
 The server binds to loopback and uses the production launcher, visitor
-routes, and lease controller with in-memory state. EC2 and the application
-response are simulated. This preview does not use Docker, AWS credentials,
+routes, and controller with in-memory state. The Recipes, QuoteFolio, and
+ChapterList hostnames share one simulated EC2 host. The other hostnames
+provide isolated scenarios. Application content is simulated. This preview does not use Docker, AWS credentials,
 or application data.
 
 | Preview | Browser URL |

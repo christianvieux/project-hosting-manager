@@ -53,7 +53,7 @@ resource "aws_iam_role_policy" "function" {
       ], [
       for statement in [
         { Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" },
-        { Effect = "Allow", Action = each.key == "control" ? ["ec2:StartInstances", "ec2:StopInstances"] : ["ec2:StopInstances"], Resource = aws_instance.host.arn },
+        { Effect = "Allow", Action = each.key == "control" || var.enable_shared_host ? ["ec2:StartInstances", "ec2:StopInstances"] : ["ec2:StopInstances"], Resource = aws_instance.host.arn },
       ] : statement if each.key != "proxy"
       ], [
       for statement in [
@@ -85,6 +85,7 @@ resource "aws_lambda_function" "phm" {
     variables = merge({ TABLE = aws_dynamodb_table.lease.name, PROJECT_HOST = local.host },
       each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
       each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
+      var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(var.host_application_memory_mib) } : {},
       each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
@@ -98,6 +99,12 @@ resource "aws_lambda_function" "phm" {
     }
   }
   depends_on = [aws_iam_role_policy.function, aws_vpc_endpoint.dynamodb]
+  lifecycle {
+    precondition {
+      condition     = !var.enable_shared_host || (var.enable_managed_catalog && var.managed_host_bundle_sha256 != null)
+      error_message = "Concurrent sessions require the managed catalog and a reviewed shared host bundle."
+    }
+  }
 }
 
 resource "aws_iam_role" "schedule" {

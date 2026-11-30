@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { archiveKey, artifactBucket, awsEnvironment, contractKey } from './artifacts.ts';
-import { idPattern, productionRelease, readContract, requireApproval } from './catalog.ts';
+import { idPattern, productionRelease, readContract, releaseResources, requireApproval } from './catalog.ts';
 import { runPrivateCommand } from './command.ts';
 import { loadProjects } from './config.ts';
 import { dataDirectory } from './paths.ts';
@@ -78,6 +78,7 @@ export async function publishRelease(id: string, archive: string, visitorAccess 
   const entry = {
     ...(visitorAccess && { public: true }),
     archiveSha256: release.archiveSha256, contractSha256: fingerprint, cookies: contract.routing.cookies,
+    ...(process.env.PHM_SHARED_HOST === '1' && { resources: releaseResources(contract) }),
     idleTimeoutMinutes: contract.lifecycle.idleTimeoutMinutes, maxRuntimeMinutes: contract.lifecycle.maxRuntimeMinutes,
   };
   if (!loadReleaseCatalog(JSON.stringify({ [id]: entry }), true).has(id)) throw new Error('Invalid managed release.');

@@ -6,49 +6,42 @@ import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { cacheArtifact, readS3Contract } from '../../src/artifacts.ts';
-import { productionRelease, type Contract } from '../../src/catalog.ts';
+import { awsEnvironment, cacheArtifact, readS3Contract } from '../../src/artifacts.ts';
+import { idPattern, productionRelease, releaseResources, type Contract } from '../../src/catalog.ts';
+import { CommandError, runCommand } from '../../src/command.ts';
 import { probeContract, startContractContainer, waitForContract } from '../../src/contract-docker.ts';
 import { connectLocalDocker, type DockerCommand } from '../../src/docker.ts';
 import { dataDirectory } from '../../src/paths.ts';
 import { awsJson, readRuntimeRow } from '../../src/publication.ts';
 import { validSecret } from '../../src/secrets.ts';
 import { isLive, isSameActivation, managedStartupUpdate, type Lease, type StartupStage } from '../runtime/lease.ts';
+import { acknowledgeCleanup, appStore, projectLease, sessions, shared, type HostRow, type HostStore } from '../runtime/shared-host.ts';
 import { activationIdentity, activationPattern, managedOriginPort, managedRelease } from '../runtime/releases.ts';
 import { forward } from '../runtime/routing.ts';
 import { findImage, prepareVerifiedImage } from './image-cache.ts';
-import { createReleaseOrigin } from './release-origin.ts';
+import { createSharedOrigin } from './release-origin.ts';
 import { openContainerNetwork } from './container-network.ts';
 import { cleanupOutbound, prepareOutbound } from './outbound.ts';
-import { persistentMount } from './storage.ts';
+import { persistentMount, unmountPersistent } from './storage.ts';
 import { verifyProductionArchive } from './production-archive.ts';
 
-const name = 'phm-managed';
+const containerName = (project?: string) => 'phm-managed' + (project ? '-app-' + project : '');
 const label = 'io.phm.runtime=managed';
 const tagPattern = /^phm-managed\/[a-z0-9-]+:[a-f0-9]{40}$/;
-const MiB = 1024 ** 2;
-
-async function readLeaseRow() {
-  const { table, item } = await readRuntimeRow('host');
-  const current: Lease | undefined = item ? JSON.parse(item.lease.S) : undefined;
-  return { table, current };
-}
-
-type LeaseRow = Awaited<ReturnType<typeof readLeaseRow>>;
-
-async function findContainer(docker: DockerCommand) {
-  return (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + name + '$',
+async function findContainer(docker: DockerCommand, project?: string) {
+  return (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + containerName(project) + '$',
     '--filter', 'label=' + label])).trim();
 }
 
-async function cleanup(docker: DockerCommand, marker: string) {
-  const id = await findContainer(docker);
+async function cleanup(docker: DockerCommand, marker: string, state: string, project?: string) {
+  const id = await findContainer(docker, project);
   if (id) {
     await docker(['container', 'rm', '--force', id]).catch(async error => {
-      if (await findContainer(docker)) throw error;
+      if (await findContainer(docker, project)) throw error;
     });
   }
-  await cleanupOutbound(docker);
+  await cleanupOutbound(docker, project);
+  if (project) await unmountPersistent(state, project);
   const tag = await readFile(marker, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -99,31 +92,38 @@ async function startBridge(docker: DockerCommand, id: string, work: string, port
   } finally { await namespace.close(); }
 }
 
-async function writeStage(row: LeaseRow, lease: Lease, progress: StartupStage | 'ready'): Promise<LeaseRow> {
-  const { table, current } = row;
-  const next = managedStartupUpdate(current, lease, Date.now(), progress);
-  if (!next) return row;
-  await awsJson(['dynamodb', 'put-item', '--table-name', table,
-    '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
-    '--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
-    '--expression-attribute-values', JSON.stringify({ ':v': { S: current!.version } })], progress === 'ready' ? 8000 : 3500);
-  return { table, current: next };
-}
+export const hostStore: HostStore = {
+  async read() {
+    const { item } = await readRuntimeRow('host');
+    return item ? JSON.parse(item.lease.S) as HostRow : undefined;
+  },
+  async replace(previous, next) {
+    try {
+      await runCommand('aws', ['dynamodb', 'put-item', '--table-name', process.env.PHM_LEASE_TABLE!,
+        '--output', 'json',
+        '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
+        ...(previous ? ['--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
+          '--expression-attribute-values', JSON.stringify({ ':v': { S: previous.version } })]
+          : ['--condition-expression', 'attribute_not_exists(pk)'])], awsEnvironment(), AbortSignal.timeout(8000));
+      return true;
+    } catch (error) {
+      if (error instanceof CommandError && /ConditionalCheckFailedException/.test(error.detail)) return false;
+      throw error;
+    }
+  },
+};
 
-async function recordReady(lease: Lease, seed: LeaseRow) {
-  // A progress or sweep transition can win the first CAS. Retry with a
-  // fresh row and keep the exact identity and deadline checks.
-  const row = await writeStage(seed, lease, 'ready').catch(async () =>
-    writeStage(await readLeaseRow(), lease, 'ready'));
-  return isSameActivation(row.current, lease, Date.now()) && row.current?.lastActivity !== undefined;
-}
-
-async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerCommand, marker: string, state: string, runtime: string, signal: AbortSignal) {
+async function runActivation(lease: Lease, initial: HostRow, docker: DockerCommand, marker: string,
+  state: string, runtime: string, signal: AbortSignal, origins: ReturnType<typeof createSharedOrigin>,
+  latest: () => HostRow | undefined, prepareImage: <T>(run: () => Promise<T>) => Promise<T>,
+  protectedImages: ReadonlySet<string>) {
   const target = managedRelease(lease.release);
   if (!target?.release.contractSha256 || !lease.activation || !activationPattern.test(lease.activation)) {
     throw new Error('Invalid managed activation.');
   }
   const release = target.release;
+  const project = shared(initial) ? release.project : undefined;
+  const store = appStore(hostStore, project);
   const work = await mkdtemp(join(runtime, 'lease-'));
   let stage = 'contract';
   let stageAt = performance.now();
@@ -137,17 +137,19 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
   timing('compute_runtime', elapsed(), { hostUptimeMs: Math.round(uptime() * 1000) });
   let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
   let outbound: Awaited<ReturnType<typeof prepareOutbound>> | undefined;
-  let origin: ReturnType<typeof createReleaseOrigin> | undefined;
+  let removeOrigin: (() => void) | undefined;
   let live = false;
+  let failed = false;
   let stopSeconds = 10;
-  let snapshot = initial;
-  async function refreshLease() {
-    const previous = snapshot;
-    const row = await readLeaseRow();
-    if (snapshot === previous) snapshot = row;
-    return row;
+  let snapshot = projectLease(initial, project);
+  async function writeStage(value: StartupStage | 'ready', refresh = false) {
+    if (refresh) snapshot = await store.read();
+    const base = snapshot;
+    const next = managedStartupUpdate(base, lease, Date.now(), value);
+    if (next && await store.replace(base, next) && snapshot === base) snapshot = next;
+    return isSameActivation(snapshot, lease, Date.now()) && snapshot?.lastActivity !== undefined;
   }
-  const sameLease = async () => !signal.aborted && isSameActivation((await refreshLease()).current, lease, Date.now());
+  const sameLease = () => !signal.aborted && isSameActivation(projectLease(latest(), project), lease, Date.now());
   function progress(value: StartupStage) {
     queuedStage = value;
     writing ??= (async () => {
@@ -157,9 +159,8 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
         // Reuse an already checked lease version for best-effort telemetry.
         // A stale write loses the CAS and the next required lease check refreshes it.
         try {
-          const base = next === 'failed' ? await refreshLease() : snapshot;
-          const updated = await writeStage(base, lease, next);
-          if (snapshot === base) snapshot = updated;
+          if (next !== 'failed') snapshot = projectLease(latest(), project);
+          await writeStage(next, next === 'failed');
         } catch {
           console.warn('Could not record managed startup progress: ' + next);
         }
@@ -182,27 +183,32 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
     const contract = await readS3Contract(target.release.contractSha256);
     stopSeconds = contract.lifecycle.stopSeconds;
     const artifact = productionRelease(contract);
+    const expected = releaseResources(contract);
     if (contract.id !== release.project || artifact.archiveSha256 !== release.archiveSha256
         || contract.lifecycle.idleTimeoutMinutes !== release.idleTimeoutMinutes
         || contract.lifecycle.maxRuntimeMinutes !== release.maxRuntimeMinutes
+        || release.resources && (release.resources.memoryMiB !== expected.memoryMiB
+          || release.resources.outbound !== expected.outbound || release.resources.persistent !== expected.persistent)
         || JSON.stringify(contract.routing.cookies) !== JSON.stringify(release.cookies)) {
       throw new Error('Published contract differs from the activation lease.');
     }
     const memoryInfo = await readFile('/proc/meminfo', 'utf8');
+    const total = Number(/^MemTotal:\s+(\d+) kB/m.exec(memoryInfo)?.[1]);
     const available = Number(/^MemAvailable:\s+(\d+) kB/m.exec(memoryInfo)?.[1]);
-    if (!(available >= (contract.services[0].memoryMiB + 96) * 1024)) {
+    if (!(available >= (expected.memoryMiB + (expected.outbound ? 96 : 24)) * 1024)
+      || shared(initial) && !(total >= (initial.capacity.memoryMiB + 256) * 1024)) {
       throw new Error('Insufficient memory for the managed release.');
     }
-    if (!await sameLease()) return;
+    if (!sameLease()) return;
     const lookupAt = performance.now();
     let lookupReported = false;
-    const image = await prepareVerifiedImage({
+    const image = await prepareImage(() => prepareVerifiedImage({
       docker, directory: join(state, 'verified-images'), archive: artifact.archiveSha256,
-      contract: target.release.contractSha256, signal,
+      contract: release.contractSha256!, signal, protectedImages,
       retrieve: async () => {
         const path = await cacheArtifact(contract);
         const verified = await verifyProductionArchive(path, contract);
-        if (!await sameLease()) throw new Error('Activation ended during archive verification.');
+        if (!sameLease()) throw new Error('Activation ended during archive verification.');
         return { path, ...verified, marker };
       },
       observe(operation, hit) {
@@ -212,24 +218,27 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
         }
         enter(operation === 'retrieve' ? 'artifact' : 'image');
       },
-    });
+    }));
     enter('configuration');
     const network = artifact.production.network;
     const [secrets, relay, storage] = await Promise.allSettled([
       measured('secrets', secretEnvironment(contract, work, signal)),
-      measured('network', network?.mode === 'outbound' ? prepareOutbound(docker, image, work, network, signal) : Promise.resolve(undefined)),
-      measured('storage', artifact.production.storage ? persistentMount(state, contract.id) : Promise.resolve(undefined)),
+      measured('network', network?.mode === 'outbound' ? prepareOutbound(docker, image, work, network, signal, undefined, project) : Promise.resolve(undefined)),
+      measured('storage', artifact.production.storage ? prepareImage(() => {
+        signal.throwIfAborted();
+        return persistentMount(state, contract.id, project !== undefined);
+      }) : Promise.resolve(undefined)),
     ]);
     if (relay.status === 'fulfilled') outbound = relay.value;
     if (secrets.status === 'rejected') throw secrets.reason;
     if (relay.status === 'rejected') throw relay.reason;
     if (storage.status === 'rejected') throw storage.reason;
-    if (!await sameLease()) return;
+    if (!sameLease()) return;
     enter('startup');
     const id = await startContractContainer(docker, contract, {
-      name, label, network: outbound?.network ?? ['--network', 'none'],
+      name: containerName(project), label, network: outbound?.network ?? ['--network', 'none'],
       mounts: [secrets.value.mount, storage.value, outbound?.mount].filter((mount): mount is string => Boolean(mount)),
-      logs: !secrets.value.mount, signal, image,
+      logs: !secrets.value.mount, image,
       environment: [...Object.entries(artifact.production.settings).map(([name, value]) => name + '=' + value), ...secrets.value.keys],
     });
     const service = contract.services[0];
@@ -239,42 +248,41 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
     await measured('backend_health',
       waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true)));
     if (signal.aborted) return;
-    const readyRow = await measured('readiness_fence', refreshLease());
-    if (signal.aborted || !isSameActivation(readyRow.current, lease, Date.now())) return;
+    const readyLease = await measured('readiness_fence', store.read());
+    if (signal.aborted || !isSameActivation(readyLease, lease, Date.now())) return;
     const host = process.env.PHM_PUBLIC_HOST ?? '';
     const address = process.env.PHM_PRIVATE_IP!;
-    origin = createReleaseOrigin(release, host, bridge.socket, lease.activation,
-      async () => live && (outbound?.alive() ?? true) && await readiness() === 'ready');
-    origin.listen(managedOriginPort, address);
-    await once(origin, 'listening');
+    removeOrigin = origins.register(release, host, bridge.socket, lease.activation,
+      async () => live && sameLease() && (outbound?.alive() ?? true) && await readiness() === 'ready');
     live = true;
     const response = await measured('origin_health', forward({
       requestContext: { domainName: host, http: { method: 'GET' } }, rawPath: '/__ready',
     }, address, managedOriginPort, undefined, {
       identity: activationIdentity(target.origin.identity, lease.activation), cookies: [],
     }));
-    if (response.statusCode === 200 && !signal.aborted) {
-      const recorded = await measured('readiness_write', recordReady(lease, readyRow).catch(error => {
+    const publishReady = () => writeStage('ready', true).catch(error => {
         console.warn('Managed readiness write failed: ' + (error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unconfirmed'));
         return false;
-      }));
-      if (!recorded) console.warn('Managed readiness publication unconfirmed. The sweep can reconcile it.');
-      timing('readiness', performance.now() - stageAt, { published: recorded });
-    } else {
-      timing('readiness', performance.now() - stageAt, { published: false });
-    }
+    });
+    let published = response.statusCode === 200 && !signal.aborted
+      && await measured('readiness_write', publishReady());
+    timing('readiness', performance.now() - stageAt, { published });
     console.info('Managed application ready: ' + release.project + ' ' + release.contractSha256);
     stage = 'monitor';
     stageAt = performance.now();
     let failed = 0;
-    while (await sameLease()) {
+    while (sameLease()) {
       if (outbound && !outbound.alive()) throw new Error('Managed network policy unavailable.');
-      if (await readiness() === 'ready') failed = 0;
+      if (await readiness() === 'ready') {
+        failed = 0;
+        if (!published) published = await publishReady();
+      }
       else if (++failed >= 3) throw new Error('Repeated application health check failure.');
       await pause(2500, undefined, { signal });
     }
   } catch (error) {
     if (!signal.aborted) {
+      failed = true;
       const detail = (stage === 'contract' || stage === 'artifact') && error instanceof Error ? ' (' + error.message + ')' : '';
       console.error('Managed application failed at ' + stage + ': ' + release.project + detail);
       timing(stage, performance.now() - stageAt, { failed: true });
@@ -282,21 +290,19 @@ async function runActivation(lease: Lease, initial: LeaseRow, docker: DockerComm
     }
   } finally {
     live = false;
-    if (origin?.listening) await new Promise<void>(resolve => {
-      origin!.close(() => resolve());
-      origin!.closeAllConnections();
-    });
+    removeOrigin?.();
     await bridge?.stop();
     await outbound?.stop();
     try {
-      const id = await findContainer(docker);
+      const id = await findContainer(docker, project);
       if (id) await docker(['container', 'stop', '--time', String(stopSeconds), id]).catch(() => {});
-      await cleanup(docker, marker);
+      await cleanup(docker, marker, state, project);
     } finally {
       await rm(work, { recursive: true, force: true });
       await writing;
     }
   }
+  return failed;
 }
 
 async function main() {
@@ -307,9 +313,24 @@ async function main() {
   if (!isIPv4(listen) || listen === '0.0.0.0') throw new Error('Set the private managed origin IPv4 address.');
   const state = join(dataDirectory(), 'state');
   await mkdir(state, { recursive: true, mode: 0o700 });
-  const marker = join(state, 'managed-image');
+  const marker = (project?: string) => join(state, 'managed-image' + (project ? '-' + project : ''));
   const docker = await connectLocalDocker();
-  await cleanup(docker, marker);
+  await cleanup(docker, marker(), state);
+  const names = await docker(['container', 'ls', '-a', '--format', '{{.Names}}',
+    '--filter', 'label=io.phm.runtime']);
+  const projects = new Set(names.trim().split('\n').flatMap(name => {
+    const match = /^phm-managed-(?:app|network)-(.+)$/.exec(name);
+    return match && idPattern.test(match[1]) ? [match[1]] : [];
+  }));
+  for (const entry of await readdir(state)) {
+    const project = entry.startsWith('managed-image-') && entry.slice('managed-image-'.length);
+    if (project && idPattern.test(project)) projects.add(project);
+  }
+  for (const project of await readdir(join(state, 'volumes')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [] as string[];
+    throw error;
+  })) if (idPattern.test(project)) projects.add(project);
+  for (const project of projects) await cleanup(docker, marker(project), state, project);
   const entries = await readdir(runtime);
   for (const entry of entries.filter(name => /^lease-[A-Za-z0-9]{6}$/.test(name))) {
     await rm(join(runtime, entry), { recursive: true, force: true });
@@ -327,15 +348,73 @@ async function main() {
   for (const event of ['SIGTERM', 'SIGINT'] as const) process.once(event, () => controller.abort());
   console.info(JSON.stringify({ event: 'managed_runtime_initialized', elapsedMs: Math.round(performance.now() - initializedAt),
     hostUptimeMs: Math.round(uptime() * 1000) }));
-  let activation: string | undefined;
-  while (!controller.signal.aborted) {
-    const row = await readLeaseRow();
-    const lease = row.current;
-    if (isLive(lease, Date.now()) && lease.release?.contractSha256 && lease.activation !== activation) {
-      activation = lease.activation;
-      await runActivation(lease, row, docker, marker, state, runtime, controller.signal);
+  const origins = createSharedOrigin();
+  origins.server.listen(managedOriginPort, listen);
+  await once(origins.server, 'listening');
+  const tasks = new Map<string, { activation: string; done: Promise<void>; abort: AbortController }>();
+  const cleanupRequired = new Map<string, string>();
+  const protectedImages = new Set<string>();
+  let imageQueue = Promise.resolve();
+  async function prepareImage<T>(run: () => Promise<T>) {
+    const prepared = imageQueue.then(run);
+    imageQueue = prepared.then(() => {}, () => {});
+    return prepared;
+  }
+  let latest: HostRow | undefined;
+  let legacyActivation: string | undefined;
+  try {
+    while (!controller.signal.aborted) {
+      let row: HostRow | undefined;
+      try { row = latest = await hostStore.read(); }
+      catch {
+        console.warn('Could not refresh the managed host record.');
+        await pause(2500, undefined, { signal: controller.signal }).catch(() => {});
+        continue;
+      }
+      const apps = sessions(row);
+      for (const [id, activation] of cleanupRequired) {
+        if (!Object.hasOwn(apps, id) || apps[id].activation !== activation) cleanupRequired.delete(id);
+      }
+      for (const [id, task] of tasks) {
+        const app = Object.hasOwn(apps, id) ? apps[id] : undefined;
+        if (!isLive(app, Date.now()) || app.activation !== task.activation) task.abort.abort();
+      }
+      for (const [id, lease] of Object.entries(apps)) {
+        if (!row || tasks.has(id) || !idPattern.test(id) || lease.release?.project !== id || !lease.release.contractSha256
+          || !lease.activation || lease.phase === 'idle') continue;
+        const activation = lease.activation;
+        const project = shared(row) ? id : undefined;
+        if (!project && (!isLive(lease, Date.now()) || activation === legacyActivation)) continue;
+        if (!project) legacyActivation = activation;
+        const abort = new AbortController();
+        const signal = AbortSignal.any([abort.signal, controller.signal]);
+        const archive = lease.release.archiveSha256;
+        const running = isLive(lease, Date.now()) && cleanupRequired.get(id) !== activation;
+        if (running) protectedImages.add(archive);
+        const done = (async () => {
+          let failed = !running && lease.phase === 'active' && isLive(lease, Date.now());
+          if (running) {
+            cleanupRequired.set(id, activation);
+            failed = (await runActivation(lease, row, docker, marker(project), state, runtime, signal,
+              origins, () => latest, prepareImage, protectedImages)) ?? false;
+          } else {
+            await cleanup(docker, marker(project), state, project);
+          }
+          if (project && !controller.signal.aborted) await acknowledgeCleanup(hostStore, id, activation, Date.now, failed);
+        })().catch(() => {
+          console.warn('Managed application cleanup or state publication failed: ' + id);
+        }).finally(() => {
+          if (running) protectedImages.delete(archive);
+          tasks.delete(id);
+        });
+        tasks.set(id, { activation, done, abort });
+      }
+      await pause(2500, undefined, { signal: controller.signal }).catch(() => {});
     }
-    await pause(2500, undefined, { signal: controller.signal }).catch(() => {});
+  } finally {
+    await Promise.all([...tasks.values()].map(task => task.done));
+    origins.server.close();
+    origins.server.closeAllConnections();
   }
 }
 

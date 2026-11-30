@@ -23,14 +23,15 @@ const work = await mkdtemp(join(output, 'prepare-'));
 try {
   const lambda = join(work, 'lambda');
   await mkdir(lambda);
-  for (const name of ['lease', 'routing', 'releases', 'lifecycle', 'public']) {
+  const modules = ['lease', 'routing', 'releases', 'lifecycle', 'public', 'shared-host'];
+  for (const name of modules) {
     const path = name === 'lifecycle' ? 'src/lifecycle.ts' : `infra/runtime/${name}.ts`;
     const source = await readFile(join(root, path), 'utf8');
     await writeFile(join(lambda, `${name}.mjs`),
-      stripTypeScriptTypes(source.replace('../../src/lifecycle.ts', './lifecycle.mjs').replace('./routing.ts', './routing.mjs')));
+      stripTypeScriptTypes(source.replaceAll(/(from ['"])(?:\.\.\/\.\.\/src\/|\.\/)([a-z-]+)\.ts(['"])/g, '$1./$2.mjs$3')));
   }
   for (const file of ['handler.mjs', 'launcher.html', 'visitor.html']) await copyFile(join(root, 'infra/runtime', file), join(lambda, file));
-  const entries = ['handler.mjs', 'launcher.html', 'visitor.html', 'lease.mjs', 'routing.mjs', 'releases.mjs', 'lifecycle.mjs', 'public.mjs'];
+  const entries = ['handler.mjs', 'launcher.html', 'visitor.html', ...modules.map(name => name + '.mjs')];
   if (lambdaOnly && args[1]) {
     const text = await readFile(args[1], 'utf8');
     const input = JSON.parse(text);
@@ -73,8 +74,9 @@ try {
     await copyFile(join(root, 'infra/host/fixture.mjs'), join(host, 'fixture.mjs'));
     for (const [directory, files] of [
       ['infra/host', ['managed.ts', 'loopback-bridge.ts', 'container-network.ts', 'network-dns.ts',
-        'network-policy.ts', 'network-relay.ts', 'outbound.ts', 'storage.ts', 'image-cache.ts', 'phm-managed.service', 'release-origin.ts', 'verify-release.ts', 'production-archive.ts']],
-      ['infra/runtime', ['lease.ts', 'releases.ts', 'routing.ts']],
+        'network-policy.ts', 'network-relay.ts', 'outbound.ts', 'storage.ts', 'image-cache.ts', 'phm-managed.service',
+        'phm-watchdog.service', 'phm-watchdog.timer', 'watchdog.ts', 'release-origin.ts', 'verify-release.ts', 'production-archive.ts']],
+      ['infra/runtime', ['lease.ts', 'releases.ts', 'routing.ts', 'shared-host.ts']],
     ]) {
       await mkdir(join(host, directory), { recursive: true });
       for (const file of files) await copyFile(join(root, directory, file), join(host, directory, file));

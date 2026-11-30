@@ -42,10 +42,11 @@ Use the app’s **Diagnostics** to see the health check and available logs.
 | AWS production | AWS CLI v2, a deployed PHM stack, an authorized profile, and one reviewed Linux x86-64 Docker image. The guide covers stack setup separately. |
 | Anonymous visitor launch | The managed catalog, an HTTPS project domain mapping, and an explicitly public release. |
 
-Managed production runs one reviewed HTTP application at a time. It provides
-private ingress and bounded HTTP forwarding through `/app`. Containers are
-isolated by default. A release can opt into specific outbound TCP endpoints
-and a private data directory on the host's encrypted disk. [Architecture](guides/architecture.md)
+Managed production supports independent reviewed HTTP applications on one
+EC2 host when shared mode is enabled and capacity is available. Project
+hostnames use the existing private origin and bounded HTTP forwarding
+through `/app`. A release can opt into specific outbound TCP endpoints
+and private storage on the host's encrypted disk. [Architecture](guides/architecture.md)
 
 ## Connect to AWS
 
@@ -91,9 +92,10 @@ in owner-only local files or AWS Parameter Store SecureStrings.
 
 ## How PHM limits cost
 
-PHM allows one active lease and throttles start requests. The host stops after
-20 minutes of application inactivity or at the session deadline. An independent
-host shutdown timer provides a second safeguard. Frequency of use, traffic,
+PHM throttles start requests and bounds each application's idle and total
+runtime. The shared host stops after the last application has ended and
+cleaned up. The sweep and independent guest watchdog reconcile unplanned
+shutdowns. Frequency of use, traffic,
 regional prices, and retained storage determine the bill. [Cost model](infra/README.md#cost-estimate)
 
 For startup problems, begin with the Console's **Diagnostics** view or
