@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { get } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -122,21 +122,34 @@ if (service === 's3api' && operation === 'put-object') {
   const pending = JSON.parse(arg('--item'));
   if (!['catalog', 'host'].includes(pending.pk.S)) process.exit(1);
   const path = join(home, pending.pk.S + '.json');
-  const previous = read(path);
-  const values = args.includes('--expression-attribute-values') ? JSON.parse(arg('--expression-attribute-values')) : {};
-  if (previous ? previous.version.S !== (values[':old'] ?? values[':v'])?.S
-      : arg('--condition-expression') !== 'attribute_not_exists(pk)') {
-    console.error('ConditionalCheckFailedException');
-    process.exit(1);
+  const lock = path + '.lock';
+  for (let i = 0; ; i++) {
+    try { fs.mkdirSync(lock); break; } catch (error) {
+      if (error.code !== 'EEXIST' || i >= 80) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
   }
-  fs.writeFileSync(path, JSON.stringify(pending));
+  try {
+    const previous = read(path);
+    const values = args.includes('--expression-attribute-values') ? JSON.parse(arg('--expression-attribute-values')) : {};
+    if (previous ? previous.version.S !== (values[':old'] ?? values[':v'])?.S
+        : arg('--condition-expression') !== 'attribute_not_exists(pk)') {
+      console.error('ConditionalCheckFailedException');
+      process.exitCode = 1;
+    } else {
+      fs.writeFileSync(path + '.next', JSON.stringify(pending));
+      fs.renameSync(path + '.next', path);
+    }
+  } finally {
+    fs.rmdirSync(lock);
+  }
 } else if (service === 'ssm' && operation === 'get-parameter') {
   if (!arg('--name').endsWith('/FIXTURE_VALUE')) process.exit(1);
   console.log(JSON.stringify({ Parameter: { Name: arg('--name'), Type: 'SecureString', Value: 'disposable-secret' } }));
 } else process.exit(1);
 `.trimStart();
 
-test('a disposable Docker release publishes and serves through the packaged production host', {
+test('disposable Docker releases serve exclusively and concurrently through the packaged production host', {
   skip: process.env.PHM_DOCKER_SMOKE !== '1', timeout: 240_000,
 }, async t => {
   const home = await mkdtemp(join(root, 'workspace', 'phm-smoke-'));
@@ -146,6 +159,9 @@ test('a disposable Docker release publishes and serves through the packaged prod
   const data = contract(id, port);
   const source = data.sources[0];
   const tag = `phm-managed/${id}:${source.commit}`;
+  const sibling = id + '-sibling';
+  const siblingTag = `phm-managed/${sibling}:${source.commit}`;
+  const cacheTags = new Set<string>();
   const runner = id + '-runner';
   const bundle = join(home, 'bundle');
   const hostState = join(home, 'host-state');
@@ -155,6 +171,11 @@ test('a disposable Docker release publishes and serves through the packaged prod
   const docker = async (...args: string[]) => (await exec('docker', args, { timeout: 120_000 })).stdout.trim();
   const mock = { PHM_TEST_PROVIDER: cloud, PHM_LEASE_TABLE: 'phm-smoke', PHM_ARTIFACT_BUCKET: 'phm-smoke-bucket' };
   const phm = cli(home, { ...mock, PATH: bin + ':' + process.env.PATH });
+  async function writeHost<T extends { version: string }>(row: T) {
+    const file = join(cloud, 'host.json');
+    await writeFile(file + '.test', JSON.stringify({ version: { S: row.version }, lease: { S: JSON.stringify(row) } }));
+    await rename(file + '.test', file);
+  }
   let runnerStarted = false;
   t.after(async () => {
     if (runnerStarted) {
@@ -163,6 +184,8 @@ test('a disposable Docker release publishes and serves through the packaged prod
     }
     await phm('cleanup', id).catch(() => {});
     await docker('image', 'rm', tag).catch(() => {});
+    await docker('image', 'rm', siblingTag).catch(() => {});
+    for (const cached of cacheTags) await docker('image', 'rm', cached).catch(() => {});
     await docker('image', 'rm', id).catch(() => {});
     if (runnerStarted) await docker('run', '--rm', '-v', home + ':/work', '-v', runtime + ':/runtime', 'ubuntu:24.04',
       'rm', '-rf', '/work/host-state', '/runtime').catch(() => {});
@@ -189,6 +212,7 @@ test('a disposable Docker release publishes and serves through the packaged prod
   await docker('image', 'save', '--platform', 'linux/amd64', '--output', join(home, 'app.tar'), tag);
   await exec('gzip', ['-n', join(home, 'app.tar')]);
   const archiveBytes = await readFile(archive);
+  cacheTags.add('phm-verified:' + sha(archiveBytes));
   const index = JSON.parse((await exec('tar', ['-xOzf', archive, 'index.json'])).stdout);
   const manifestSha256 = index.manifests[0].digest.slice(7);
   const input = join(home, 'input.json');
@@ -212,10 +236,7 @@ test('a disposable Docker release publishes and serves through the packaged prod
   const catalog = JSON.parse(JSON.parse(await readFile(join(cloud, 'catalog.json'), 'utf8')).catalog.S);
   const release = { project: id, ...catalog[id] };
   const activation = randomUUID();
-  await writeFile(join(cloud, 'host.json'), JSON.stringify({
-    version: { S: activation },
-    lease: { S: JSON.stringify({ phase: 'active', startedAt: Date.now(), version: activation, activation, release }) },
-  }));
+  await writeHost({ phase: 'active', startedAt: Date.now(), version: activation, activation, release });
   await docker('image', 'rm', tag);
   await exec(process.execPath, [join(root, 'infra/prepare.mjs')], { env: { ...process.env, PHM_BUNDLE_DIR: bundle } });
   await exec('tar', ['-xzf', join(bundle, 'host.tar.gz'), '-C', bundle]);
@@ -255,7 +276,7 @@ test('a disposable Docker release publishes and serves through the packaged prod
   assert.doesNotMatch(metadata, /disposable-secret/);
   await phm('unpublish', id);
   assert.equal((await request('/app'))?.status, 200);
-  await writeFile(join(cloud, 'host.json'), JSON.stringify({ lease: { S: JSON.stringify({ phase: 'stopping' }) } }));
+  await writeHost({ phase: 'stopping', version: randomUUID() });
   for (let attempt = 0; attempt < 30 && (await request('/app'))?.status === 200; attempt++) await pause(500);
   assert.equal((await request('/app'))?.status, 503);
   for (let attempt = 0; attempt < 30 && await docker('ps', '-aq', '--filter', 'name=^/phm-managed$'); attempt++) await pause(500);
@@ -263,6 +284,55 @@ test('a disposable Docker release publishes and serves through the packaged prod
   await phm('publish', id, archive);
   assert.equal(JSON.parse(JSON.parse(await readFile(join(cloud, 'catalog.json'), 'utf8')).catalog.S)[id].contractSha256,
     release.contractSha256);
+
+  const siblingArchive = join(home, 'sibling.tar.gz');
+  await docker('image', 'tag', image, siblingTag);
+  await docker('image', 'save', '--platform', 'linux/amd64', '--output', join(home, 'sibling.tar'), siblingTag);
+  await exec('gzip', ['-n', join(home, 'sibling.tar')]);
+  await docker('image', 'rm', siblingTag);
+  const siblingBytes = await readFile(siblingArchive);
+  const archiveSha256 = sha(siblingBytes);
+  cacheTags.add('phm-verified:' + archiveSha256);
+  const siblingIndex = JSON.parse((await exec('tar', ['-xOzf', siblingArchive, 'index.json'])).stdout);
+  const siblingInput = join(home, 'sibling.json');
+  await writeFile(siblingInput, JSON.stringify({
+    ...data, id: sibling, services: [{ ...data.services[0], containerPort: 4100, image }],
+    runtime: { mode: 'docker' }, release: { archiveSha256, bytes: siblingBytes.length,
+      production: { manifestSha256: siblingIndex.manifests[0].digest.slice(7), settings: { FIXTURE_MESSAGE: 'second fixture' } } },
+  }));
+  await phm('register', siblingInput);
+  await phm('approve', sibling);
+  await phm('publish', sibling, siblingArchive);
+  const published = JSON.parse(JSON.parse(await readFile(join(cloud, 'catalog.json'), 'utf8')).catalog.S);
+  const active = (project: string) => {
+    const activation = randomUUID();
+    return { version: activation, activation, phase: 'active', day: 1, starts: 2, startedAt: Date.now(),
+      release: { project, ...published[project] } };
+  };
+  const apps = { [id]: active(id), [sibling]: active(sibling) };
+  await writeHost({ schema: 2, version: randomUUID(), phase: 'active', day: 1, starts: 2,
+    capacity: { memoryMiB: 1408, cpuMillis: 1900, storageMiB: 3072 }, apps });
+  const scope = (project: string) => ({
+    host: publicHost,
+    [releaseHeader]: activationIdentity(releaseIdentity(project, apps[project].release.archiveSha256), apps[project].activation),
+  });
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const state = await readLease();
+    if (state.apps?.[id]?.readyAt && state.apps?.[sibling]?.readyAt) break;
+    await pause(500);
+  }
+  const both = await readLease();
+  assert.ok(both.apps[id]?.readyAt && both.apps[sibling]?.readyAt, await readFile(logs, 'utf8'));
+  assert.equal(JSON.parse((await request('/app', scope(id)))!.body).message, 'production fixture');
+  assert.equal(JSON.parse((await request('/app', scope(sibling)))!.body).message, 'second fixture');
+  assert.equal((await request('/__logs', scope(id)))?.status, 409);
+  assert.match((await request('/__logs', scope(sibling)))!.body, /application server started/);
+  const stopping = { ...both.apps[id], version: randomUUID(), phase: 'stopping', releaseAfter: Date.now() + 120_000 };
+  await writeHost({ ...both, version: randomUUID(), apps: { ...both.apps, [id]: stopping } });
+  for (let attempt = 0; attempt < 40 && (await readLease()).apps[id]; attempt++) await pause(350);
+  assert.equal((await readLease()).apps[id], undefined);
+  assert.equal((await request('/app', scope(id)))?.status, 503);
+  assert.equal((await request('/app', scope(sibling)))?.status, 200);
 });
 
 test('fast connection refusals leave time for a slow service to become ready', async () => {

@@ -194,8 +194,9 @@ separately authorized EC2 check.
 
 ## Enable shared production sessions
 
-Schedule a maintenance window and drain all managed and compatibility
-sessions. Record the installed bundle hashes, instance configuration,
+Schedule a maintenance window. Suspend visitor launches and operator
+activations, then drain all managed and compatibility sessions. Record
+the installed bundle hashes, instance configuration,
 catalog and idle host items, watchdog units, and current app data backups.
 Preserve the existing instance and encrypted root volume.
 
@@ -363,6 +364,15 @@ with single requests for the same assets through the public route.
 Check EC2 CPU utilization and `CPUCreditBalance` separately from HTTP
 throttling. A verified image hit avoids archive work, and the host can
 still run out of CPU credits under repeated starts.
+
+For image-heavy releases, verify reuse rights and availability before using
+a direct publisher URL. Keep the reviewed bundled asset as a fallback and
+defer below-the-fold images. The visitor proxy accepts an explicit
+`Cache-Control: public, max-age=…` on eligible raster responses and emits a
+browser-only policy capped at one hour. HTML, API responses, the shared
+operator route, and cookie-bearing responses keep their existing no-store
+policy. Compare cold and warm Chromium navigation before requesting any
+capacity or delivery changes.
 
 Use the [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.

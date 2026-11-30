@@ -59,7 +59,7 @@ export function releaseOrigin(release: Release, publicHost: string, backend: num
         body: Buffer.concat(chunks).toString('base64'),
         isBase64Encoded: true,
       }, '127.0.0.1', typeof backend === 'number' ? backend : 0, undefined, undefined,
-      typeof backend === 'string' ? backend : undefined);
+      typeof backend === 'string' ? backend : undefined, true);
       for (const [name, value] of Object.entries(response.headers)) {
         if (value !== undefined) res.setHeader(name, value);
       }

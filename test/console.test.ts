@@ -502,7 +502,7 @@ test('production Console reports shared applications and scopes lifecycle reques
     launcher: 'https://demo.example.com', projectDomain: 'projects.example.com' }, 'https://demo.example.com', aws, launcher);
   const result = await client.status();
   const lease = result.lease && 'value' in result.lease ? result.lease.value : undefined;
-  assert.ok(lease && 'applications' in lease);
+  assert.ok(lease && 'applications' in lease && lease.applications && lease.capacity);
   assert.deepEqual(lease.applications.map(entry => [entry.project, entry.ready]), [['first', true], ['second', false]]);
   assert.deepEqual(lease.capacity.available, { memoryMiB: 464, cpuMillis: 800, storageMiB: 1536 });
   assert.deepEqual(result.credits, { balance: 0.125, at: now });

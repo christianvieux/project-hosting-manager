@@ -19,8 +19,9 @@ from their reviewed packages in the workspace.
 On a trusted Linux Docker daemon with `node:24-bookworm-slim` and
 `ubuntu:24.04` available locally, run
 `PHM_DOCKER_SMOKE=1 node --test test/managed-workflow.test.ts`. The disposable
-fixture exercises local native execution, local Docker, and the packaged
-production origin with mock S3, DynamoDB, and Parameter Store.
+fixture exercises local native execution, local Docker, and concurrent
+application sessions through the packaged production origin with mock S3,
+DynamoDB, and Parameter Store.
 
 Use Chromium or another local browser to exercise registration, approval,
 startup, failure recovery, and logout after UI changes. Use a disposable

@@ -224,3 +224,38 @@ test('one private listener serves both activations and removes only the scoped r
   assert.equal((await get(first, one)).status, 503);
   assert.equal((await get(second, two)).status, 200);
 });
+
+test('the two proxy hops allow browser-only caching for explicitly public raster images', async t => {
+  const backend = createServer((req, res) => {
+    res.setHeader('content-type', req.url === '/app/account.jpg' ? 'application/json' : 'image/jpeg');
+    res.setHeader('cache-control', 'public, max-age=86400');
+    if (req.url === '/app/session.jpg') res.setHeader('set-cookie', 'example=value; Path=/; Secure; HttpOnly');
+    if (req.url === '/app/custom.jpg') res.setHeader('vary', 'Accept-Encoding, Cookie');
+    res.end('fixture');
+  }).listen(0, '127.0.0.1');
+  await once(backend, 'listening');
+  t.after(() => backend.close());
+  const origin = createSharedOrigin();
+  const operator = 'launcher.example.test';
+  const visitor = 'recipes.projects.example.test';
+  const activation = '11111111-1111-4111-8111-111111111111';
+  const identity = activationIdentity(releaseIdentity(first.project, first.archiveSha256), activation);
+  origin.register(first, operator, (backend.address() as { port: number }).port, activation);
+  origin.server.listen(0, '127.0.0.1');
+  await once(origin.server, 'listening');
+  t.after(() => origin.server.close());
+  const port = (origin.server.address() as { port: number }).port;
+  const { forward } = await import('../infra/runtime/routing.ts');
+  const fetchImage = (path: string, options: { method?: string; headers?: Record<string, string>; admin?: boolean; query?: string } = {}) =>
+    forward({ requestContext: { domainName: options.admin ? operator : visitor, http: { method: options.method ?? 'GET' } },
+      rawPath: '/app/' + path, rawQueryString: options.query, headers: options.headers }, '127.0.0.1', port, undefined,
+    { identity, cookies: [], ...(!options.admin && { originHost: operator, appHost: visitor }) });
+  assert.equal((await fetchImage('cover.jpg')).headers['cache-control'], 'private, max-age=3600');
+  for (const [path, options] of [
+    ['account.jpg', {}], ['session.jpg', {}], ['custom.jpg', {}], ['page', {}],
+    ['cover.jpg', { admin: true }], ['cover.jpg', { query: 'x=1' }], ['cover.jpg', { method: 'POST' }],
+    ['cover.jpg', { headers: { authorization: 'fixture' } }], ['cover.jpg', { headers: { range: 'bytes=0-4' } }],
+  ] as const) {
+    assert.equal((await fetchImage(path, options)).headers['cache-control'], 'no-store', path + JSON.stringify(options));
+  }
+});

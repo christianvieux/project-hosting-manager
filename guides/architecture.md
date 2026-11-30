@@ -38,9 +38,10 @@ operations. The last cleanup makes EC2 eligible for shutdown. The same
 conditional record write fences shutdown against new admissions. A cleanup
 that remains unresolved after two minutes can trigger a host stop once all
 other sessions have ended. An independent guest timer checks the same rules
-and requests poweroff if it cannot read the state for 65 minutes. An
-individual application has up to five minutes to start, 20 minutes of
-inactivity, and 60 minutes total. Contracts can request shorter deadlines.
+and requests poweroff after 65 minutes without a successful check or a
+known live session. Each application has up to five minutes to start,
+20 minutes of inactivity, and 60 minutes total. Contracts can request
+shorter deadlines.
 Successful app responses extend only that app's idle deadline. Launcher
 polls and Console reads preserve the deadline.
 
@@ -52,6 +53,9 @@ current public selection matches the running activation and forwards to a
 single private listener on port 8081. The listener routes by release and
 activation identity to the application's Unix socket. Public cookies use
 host-only `__Host-` names. PHM bounds forwarded bodies to 1 MiB.
+The visitor proxy limits browser caching of explicitly public raster
+images to one hour. Responses with cookies, authorization-dependent
+variation, or changing URLs use no-store.
 
 The administrative hostname retains its shared `/app` URL and serves the
 earliest live managed session. The compatibility origin on port 8080 retains

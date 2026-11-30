@@ -6,7 +6,7 @@ import { readRuntimeRow } from './publication.ts';
 import { lifecycleDeadline } from './lifecycle.ts';
 import { bootLimit, isLive, leaseLimits, type Lease } from '../infra/runtime/lease.ts';
 import { catalogKey, legacyProject, loadReleaseCatalog } from '../infra/runtime/releases.ts';
-import { availableCapacity, sessions, shared, type HostRow } from '../infra/runtime/shared-host.ts';
+import { availableCapacity, shared, type HostRow } from '../infra/runtime/shared-host.ts';
 export type ProductionSettings = {
   profile: string; table: string; instance: string; launcher: string; projectDomain: string;
 };
@@ -59,7 +59,8 @@ function viewLease(lease: Lease, now: number) {
       ? lease.release.contractSha256 : undefined,
     startedAt: lease.startedAt, lastActivity: lease.lastActivity,
     deadline: lease.releaseAfter ?? deadline, ready: isLive(lease, now) && lease.lastActivity !== undefined,
-    stage: lease.phase === 'active' && lease.lastActivity === undefined ? lease.progress ?? 'compute' : undefined,
+    stage: lease.phase === 'active' && (lease.lastActivity === undefined || lease.progress === 'failed')
+      ? lease.progress ?? 'compute' : undefined,
     failure: lease.failure?.project && idPattern.test(lease.failure.project) ? lease.failure.project : undefined,
   };
 }
@@ -122,8 +123,10 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       throw new OperationError(409, 'Unpublish this application in AWS before removing its local registration.');
     }
     const { item } = await readRuntimeRow('host', invoke);
-    const row: HostRow | undefined = item ? JSON.parse(item.lease.S) : undefined;
-    if (Object.entries(sessions(row)).some(([project, app]) => project === id && app.phase !== 'idle')) {
+    const host = viewHost(item?.lease.S, Date.now());
+    const active = 'applications' in host ? host.applications?.some(app => app.project === id && app.phase !== 'idle')
+      : 'project' in host && host.project === id;
+    if (active) {
       throw new OperationError(409, 'Stop the production session and wait for its lease to clear before removal.');
     }
   }

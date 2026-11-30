@@ -2,7 +2,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../../src/command.ts';
-import { createSharedController, shared, type HostStore } from '../runtime/shared-host.ts';
+import { isLive } from '../runtime/lease.ts';
+import { createSharedController, shared, type HostRow, type HostStore } from '../runtime/shared-host.ts';
 import { hostStore } from './managed.ts';
 
 const emergencySeconds = 65 * 60;
@@ -13,13 +14,12 @@ const poweroff = async () => {
 async function main() {
   const state = join(process.env.RUNTIME_DIRECTORY!, 'last-read');
   const guestUptime = Math.floor(uptime());
-  let readable = false;
+  let latest: HostRow | undefined;
+  const heartbeat = () => writeFile(state, String(guestUptime), { mode: 0o600 });
   const store: HostStore = {
     async read() {
-      const row = await hostStore.read();
-      readable = true;
-      await writeFile(state, String(guestUptime), { mode: 0o600 });
-      return row;
+      latest = await hostStore.read();
+      return latest;
     },
     replace: hostStore.replace,
   };
@@ -35,8 +35,11 @@ async function main() {
       async start() { throw new Error('The guest cannot start EC2.'); },
       stop: poweroff,
     }).sweep({ guest: true });
+    await heartbeat();
   } catch (error) {
-    if (!readable) {
+    if (shared(latest) && Object.values(latest.apps).some(app => isLive(app, Date.now()))) {
+      await heartbeat();
+    } else {
       const previous = Number(await readFile(state, 'utf8').catch(() => '0'));
       const last = Number.isSafeInteger(previous) && previous >= 0 && previous <= guestUptime ? previous : 0;
       if (guestUptime - last >= emergencySeconds) await poweroff();
