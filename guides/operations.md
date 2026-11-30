@@ -201,6 +201,14 @@ the installed bundle hashes, instance configuration,
 catalog and idle host items, watchdog units, and current app data backups.
 Preserve the existing instance and encrypted root volume.
 
+The existing PHM control Lambda can hold the maintenance window. Setting
+its reserved concurrency to zero blocks visitor and operator activations
+while the proxy and scheduled sweep remain available. Drain through the
+normal stop controls before taking the hold, then verify the idle lease
+and stopped instance again. Record the prior concurrency and keep the hold
+in the reviewed migration plans until the host, controller, and releases
+are ready. Verify the quiesced database copy before switching the host runtime.
+
 The resize configuration sets `host_instance_type = "t3.small"` and keeps
 Standard CPU credits. Keep the deployed AMI ID, bootstrap bundle, subnet,
 private address, and root volume settings. With launches suspended and the

@@ -308,7 +308,8 @@ A live invocation of the legacy rollback command is deferred. Use the
 ## Cost estimate
 
 Us-east-1 on-demand USD, before taxes and without credits or free-tier
-allowances. The estimate assumes a 730-hour month, one 12-GiB gp3 disk,
+allowances. The estimate assumes one t3.small Standard host, a 730-hour
+month, one 12-GiB gp3 disk,
 0.5 GB of image/host artifacts, 43,800 sweep invocations, 1,000 baseline
 launcher requests plus 100 requests per running hour, 1 KiB of logs per
 invocation and 16 KiB of outbound traffic per app request. Lambda is budgeted
@@ -318,9 +319,9 @@ DynamoDB I/O, log retention, Scheduler, API requests and data transfer.
 | Running hours | EC2 | Ephemeral IPv4 | EBS | Serverless, artifacts, logs and traffic | Total |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | $0.00 | $0.00 | $0.96 | $0.13 | **$1.09** |
-| 20 | $0.21 | $0.10 | $0.96 | $0.14 | **$1.41** |
-| 100 | $1.04 | $0.50 | $0.96 | $0.17 | **$2.67** |
-| 730 | $7.59 | $3.65 | $0.96 | $0.45 | **$12.65** |
+| 20 | $0.42 | $0.10 | $0.96 | $0.14 | **$1.62** |
+| 100 | $2.09 | $0.50 | $0.96 | $0.17 | **$3.72** |
+| 730 | $15.26 | $3.65 | $0.96 | $0.45 | **$20.32** |
 
 These scenarios include boot and shutdown in running hours. There is no fixed
 daily activation quota or guaranteed monthly total. Public traffic, outbound
