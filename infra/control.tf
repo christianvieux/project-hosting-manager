@@ -85,7 +85,7 @@ resource "aws_lambda_function" "phm" {
     variables = merge({ TABLE = aws_dynamodb_table.lease.name, PROJECT_HOST = local.host },
       each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
       each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
-      var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(var.host_application_memory_mib) } : {},
+      var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(coalesce(var.host_application_memory_mib, var.host_instance_type == "t3.small" ? 1408 : 640)) } : {},
       each.key == "control" || (each.key == "proxy" && var.enable_shared_host) ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},

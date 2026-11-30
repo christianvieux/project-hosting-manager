@@ -32,7 +32,8 @@ The regional HTTP API and ACM certificate keep the configured launcher
 The launcher routes activation and shutdown to a controller Lambda. A VPC
 Lambda proxies the selected host service under `/app`. It uses a private
 subnet and a free DynamoDB gateway endpoint. The single Ubuntu 24.04
-`t3.micro` has no internet ingress. Its auto-assigned public IPv4 is released
+T3 instance has no internet ingress. The rollout configuration selects a
+`t3.small` in Standard mode. Its auto-assigned public IPv4 is released
 when stopped and supplies egress for bootstrap and optional Session Manager
 access. EC2 and the proxy share an AZ. The host bootstrap and compatibility fixture
 live in a private S3 bucket. The instance role reads their exact objects.

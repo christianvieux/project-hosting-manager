@@ -201,6 +201,15 @@ the installed bundle hashes, instance configuration,
 catalog and idle host items, watchdog units, and current app data backups.
 Preserve the existing instance and encrypted root volume.
 
+The resize configuration sets `host_instance_type = "t3.small"` and keeps
+Standard CPU credits. Keep the deployed AMI ID, bootstrap bundle, subnet,
+private address, and root volume settings. With launches suspended and the
+host stopped, review a saved Terraform plan for an in-place
+`aws_instance.host` update. Halt if Terraform plans instance replacement,
+volume replacement, or unrelated changes. Confirm the same instance and
+volume IDs and the credit mode before resuming launches. The shared
+application memory budget defaults to 1,408 MiB on the small.
+
 Install the reviewed managed host bundle and its watchdog using the in-place
 runbook. Confirm the host service and timer before enabling
 `enable_shared_host` on the Lambda stack. Supply a measured
@@ -230,6 +239,9 @@ item. If the previous Lambda catalog reader predates resource metadata,
 restore its catalog shape by removing the `resources` field from republished
 entries and retain their immutable digests and public settings. Confirm
 hostname routing, readiness, and shutdown against one release first.
+To revert the resize, use `host_instance_type = "t3.micro"` in a separate
+reviewed in-place plan with the host stopped. The default application
+memory budget returns to 640 MiB.
 
 ### Update, roll back, or unpublish
 
