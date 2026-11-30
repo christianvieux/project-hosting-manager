@@ -1,0 +1,10 @@
+[Unit]
+Description=Check PHM host shutdown eligibility independently
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

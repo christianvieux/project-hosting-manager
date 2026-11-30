@@ -32,7 +32,8 @@ The regional HTTP API and ACM certificate keep the configured launcher
 The launcher routes activation and shutdown to a controller Lambda. A VPC
 Lambda proxies the selected host service under `/app`. It uses a private
 subnet and a free DynamoDB gateway endpoint. The single Ubuntu 24.04
-`t3.micro` has no internet ingress. Its auto-assigned public IPv4 is released
+T3 instance has no internet ingress. The rollout configuration selects a
+`t3.small` in Standard mode. Its auto-assigned public IPv4 is released
 when stopped and supplies egress for bootstrap and optional Session Manager
 access. EC2 and the proxy share an AZ. The host bootstrap and compatibility fixture
 live in a private S3 bucket. The instance role reads their exact objects.
@@ -56,7 +57,9 @@ platform.
 [VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
 [CloudFront failover](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html)
 
-A conditional DynamoDB lease permits one launch at a time. API Gateway
+Shared mode stores independent application sessions and reservations in one
+conditional DynamoDB item. Legacy deployments retain an exclusive lease.
+API Gateway
 throttles launches. Administrative activation and stop require a high-entropy
 token and a same-origin POST. Public activation requires a same-origin
 browser POST for a published project. The lease keeps start counts for diagnostics.
@@ -70,17 +73,17 @@ can still queue a recovery probe in the existing VPC proxy. Requests to
 `/app` wait for recorded readiness. A scheduled probe cannot extend idle
 time or reopen a stopped session. Sweeps reconcile unexpected EC2 stops
 after readiness.
-The host is configured to request a local poweroff after 65 minutes, even
-if the controller is unavailable. EC2 CPU credits are in Standard mode. The three functions share
+The legacy host watchdog requests poweroff after 65 minutes. With the
+shared managed host installed, the watchdog checks shared shutdown
+eligibility every minute and bounds prolonged state-read outages. EC2 CPU credits are in Standard mode. The three functions share
 the account's ten regional Lambda executions. API Gateway targets 8 requests/s
 with burst 10 on each app route for page, asset, and API requests. It targets
 1 request/s with burst 2 for launcher/status,
 and 0.1 requests/s with burst 1 for start and stop. The launcher asks the
 operator to wait on API throttling. POST retries remain an operator decision.
 These are best-effort limits. Public traffic can exhaust shared Lambda capacity and
-delay the sweep. Each minute brings a fresh sweep. The 65-minute systemd
-timer is enabled before provisioning and requests a local poweroff, which
-EC2 maps to stop. A host or cloud-init failure before the timer is enabled
+delay the sweep. Each minute brings a fresh sweep. The independent systemd
+watchdog can request local poweroff, which EC2 maps to stop. A host or cloud-init failure before the timer is enabled
 can defeat that fallback. Check the active timer and stop behavior in the
 first approved deployment. Logs expire after seven days. Authorized direct
 starts are reconciled by the lease sweep.
@@ -305,7 +308,8 @@ A live invocation of the legacy rollback command is deferred. Use the
 ## Cost estimate
 
 Us-east-1 on-demand USD, before taxes and without credits or free-tier
-allowances. The estimate assumes a 730-hour month, one 12-GiB gp3 disk,
+allowances. The estimate assumes one t3.small Standard host, a 730-hour
+month, one 12-GiB gp3 disk,
 0.5 GB of image/host artifacts, 43,800 sweep invocations, 1,000 baseline
 launcher requests plus 100 requests per running hour, 1 KiB of logs per
 invocation and 16 KiB of outbound traffic per app request. Lambda is budgeted
@@ -315,9 +319,9 @@ DynamoDB I/O, log retention, Scheduler, API requests and data transfer.
 | Running hours | EC2 | Ephemeral IPv4 | EBS | Serverless, artifacts, logs and traffic | Total |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | $0.00 | $0.00 | $0.96 | $0.13 | **$1.09** |
-| 20 | $0.21 | $0.10 | $0.96 | $0.14 | **$1.41** |
-| 100 | $1.04 | $0.50 | $0.96 | $0.17 | **$2.67** |
-| 730 | $7.59 | $3.65 | $0.96 | $0.45 | **$12.65** |
+| 20 | $0.42 | $0.10 | $0.96 | $0.14 | **$1.62** |
+| 100 | $2.09 | $0.50 | $0.96 | $0.17 | **$3.72** |
+| 730 | $15.26 | $3.65 | $0.96 | $0.45 | **$20.32** |
 
 These scenarios include boot and shutdown in running hours. There is no fixed
 daily activation quota or guaranteed monthly total. Public traffic, outbound

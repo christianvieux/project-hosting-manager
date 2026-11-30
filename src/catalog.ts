@@ -170,6 +170,12 @@ export function productionRelease(contract: Contract) {
   return { ...contract.release, production: contract.release.production };
 }
 
+export function releaseResources(contract: Contract) {
+  const { production } = productionRelease(contract);
+  return { memoryMiB: contract.services[0].memoryMiB, outbound: production.network?.mode === 'outbound',
+    persistent: production.storage?.persistent === true };
+}
+
 export function catalogDirectory(): string {
   const path = process.env.PHM_CATALOG_DIR ?? join(dataDirectory(), 'catalog');
   return storageDirectory(path, 'PHM_CATALOG_DIR');

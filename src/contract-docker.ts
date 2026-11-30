@@ -23,8 +23,9 @@ export async function probeContract(contract: Contract, socketPath?: string, sig
   });
 }
 
-export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true) {
-  const deadline = performance.now() + contractStartupBudgetMs;
+export async function waitForContract(readiness: () => Promise<string>, alive: () => boolean | Promise<boolean> = () => true,
+  budgetMs = contractStartupBudgetMs) {
+  const deadline = performance.now() + budgetMs;
   while (performance.now() < deadline && await alive()) {
     if (await readiness() === 'ready' && await alive()) return;
     await pause(Math.min(startupIntervalMs, Math.max(0, deadline - performance.now())));

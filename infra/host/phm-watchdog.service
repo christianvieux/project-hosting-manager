@@ -1,0 +1,15 @@
+[Unit]
+Description=PHM independent host shutdown watchdog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/phm-managed.env
+Environment=AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+RuntimeDirectory=phm-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/opt/phm-managed/current/node /opt/phm-managed/current/infra/host/watchdog.ts
+TimeoutStartSec=45s

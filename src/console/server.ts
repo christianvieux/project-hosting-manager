@@ -66,13 +66,14 @@ function safeOutput(value: string, operation: string, record: Awaited<ReturnType
   return 'Reviewed operation completed. Check the application status.';
 }
 
-export async function makeConsole(port: number, verify: Awaited<ReturnType<typeof passwordVerifier>>) {
-  const host = hostname + ':' + port;
-  const origin = 'http://' + host;
+export async function makeConsole(port: number, verify: Awaited<ReturnType<typeof passwordVerifier>>,
+  reviewBackend?: Pick<ReturnType<typeof production>, 'status' | 'control'>) {
+  const allowedHosts = ['127.0.0.1:' + port, hostname + ':' + port];
+  const origin = 'http://' + allowedHosts[0];
   const sessions = createSessions(verify);
   const config = await installation();
   const aws = production(config.settings, config.trustedLauncher);
-  const jobs = await createJobs();
+  const jobs = await createJobs(Boolean(reviewBackend));
   let runtimeCheck: ReturnType<typeof runtimeInventory> | undefined;
   const checkRuntime = () => runtimeCheck ??= runtimeInventory().finally(() => { runtimeCheck = undefined; });
   const staticFiles = new Map(await Promise.all(Object.entries(assets).map(async ([path, [file, mime]]) =>
@@ -81,7 +82,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const path = request.url;
     const method = request.method;
-    if (request.headers.host !== host || request.socket.localAddress !== '127.0.0.1') {
+    if (!allowedHosts.includes(request.headers.host ?? '') || request.socket.localAddress !== '127.0.0.1') {
       throw new ConsoleError(403, 'Open the Console using its exact local address.');
     }
     const asset = path && staticFiles.get(path);
@@ -92,16 +93,17 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     }
     if (!path?.startsWith('/api/')) throw new ConsoleError(404, 'Page not found.');
     if (!['GET', 'POST'].includes(method ?? '')) throw new ConsoleError(405, 'Method not allowed.');
+    const requestOrigin = 'http://' + request.headers.host;
     if (request.headers['x-phm-console'] !== '1' || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
-        || (method === 'POST' && request.headers.origin !== origin)
-        || (request.headers.origin && request.headers.origin !== origin)) {
+        || (method === 'POST' && request.headers.origin !== requestOrigin)
+        || (request.headers.origin && request.headers.origin !== requestOrigin)) {
       throw new ConsoleError(403, 'This request did not originate from the local Console.');
     }
     if (path === '/api/login' && method === 'POST') {
       const { password } = await jsonBody(request);
       const { csrf, cookie } = await sessions.login(password, request.headers.cookie);
       response.setHeader('set-cookie', cookie);
-      return send(response, { csrf });
+      return send(response, { csrf, ...(reviewBackend && { review: true }) });
     }
     const session = sessions.read(request.headers.cookie);
     if (method === 'POST') {
@@ -112,12 +114,17 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
       }
       sessions.touch(session.id);
     }
-    if (path === '/api/session' && method === 'GET') return send(response, { csrf: session.csrf });
+    if (path === '/api/session' && method === 'GET') {
+      return send(response, { csrf: session.csrf, ...(reviewBackend && { review: true }) });
+    }
     if (path === '/api/logout' && method === 'POST') {
       response.setHeader('set-cookie', sessions.logout(session.id));
       return send(response, {});
     }
     if (path === '/api/activity' && method === 'POST') return send(response, {});
+    if (reviewBackend && !['/api/jobs', '/api/production', '/api/operation'].includes(path)) {
+      throw new ConsoleError(404, 'This endpoint is unavailable in the local review.');
+    }
     if (path === '/api/apps' && method === 'GET') return send(response, await localInventory());
     if (path === '/api/health' && method === 'GET') return send(response, await checkRuntime());
     const diagnostics = /^\/api\/diagnostics\/([a-z0-9-]+)$/.exec(path);
@@ -136,7 +143,8 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
       } : undefined));
     if (path === '/api/jobs' && method === 'GET') return send(response, jobs.list());
     if (path === '/api/production' && method === 'GET') {
-      return send(response, { ...await aws.status(), bucketConfigured: Boolean(config.settings.bucket) });
+      return send(response, reviewBackend ? { ...await reviewBackend.status(), review: true }
+        : { ...await aws.status(), bucketConfigured: Boolean(config.settings.bucket) });
     }
     if (path === '/api/settings' && method === 'GET') return send(response, await config.read());
     if (path === '/api/settings' && method === 'POST') {
@@ -168,9 +176,15 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     if (path === '/api/operation' && method === 'POST') {
       const body = await jsonBody(request);
       const operation = body.operation;
-      if (operation === 'production-stop' || operation === 'activate' || operation === 'unpublish') {
-        const id = operation === 'production-stop' ? undefined : applicationId(body.id);
-        confirm(body.confirmation, id ?? 'shutdown');
+      if (reviewBackend && !['activate', 'production-stop', 'production-restart', 'production-logs'].includes(String(operation))) {
+        throw new ConsoleError(400, 'Select a local review operation.');
+      }
+      if (operation === 'production-logs') {
+        return send(response, { detail: await (reviewBackend ?? aws).control('logs', applicationId(body.id)) });
+      }
+      if (operation === 'production-stop' || operation === 'production-restart' || operation === 'activate' || operation === 'unpublish') {
+        const id = operation === 'production-stop' && body.id === undefined ? undefined : applicationId(body.id);
+        if (!reviewBackend || operation !== 'activate') confirm(body.confirmation, id ?? 'shutdown');
         const work = async () => {
           if (operation === 'unpublish') {
             await aws.catalogAccess();
@@ -178,9 +192,10 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
             return removed ? 'Production catalog updated. An existing lease must be stopped separately.'
               : 'The application was already absent from the production catalog.';
           }
-          return aws.control(operation === 'activate' ? 'start' : 'stop', id);
+          return (reviewBackend ?? aws).control(operation === 'activate' ? 'start' : operation === 'production-restart' ? 'restart' : 'stop', id);
         };
-        return send(response, await jobs.start(['production', ...(id ? [id] : [])], operation, id, work), 202);
+        const keys = id && operation !== 'unpublish' ? [id] : ['production', ...(id ? [id] : [])];
+        return send(response, await jobs.start(keys, operation, id, work), 202);
       }
       const id = applicationId(body.id);
       input(typeof body.fingerprint === 'string', 'Reopen the saved contract to select its reviewed fingerprint.');

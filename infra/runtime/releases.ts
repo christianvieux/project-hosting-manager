@@ -5,8 +5,9 @@ const cookiePattern = /^[A-Za-z0-9_.-]{1,80}$/;
 
 export const catalogKey = 'catalog';
 export const managedOriginPort = 8081;
+export type ReleaseResources = { memoryMiB: number; outbound: boolean; persistent: boolean };
 export type Release = { project: string; archiveSha256: string; contractSha256?: string; cookies?: string[];
-  idleTimeoutMinutes?: number; maxRuntimeMinutes?: number };
+  idleTimeoutMinutes?: number; maxRuntimeMinutes?: number; resources?: ReleaseResources };
 export const activationPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export function activationIdentity(identity: string, activation: string | undefined): string {
   if (!activation || !activationPattern.test(activation)) throw new Error('Invalid managed activation identity.');
@@ -31,17 +32,26 @@ function target(release: Release, cookies: string[]): ManagedTarget {
 }
 
 export function managedRelease(value: unknown): ManagedTarget | undefined {
-  if (!object(value) || Object.keys(value).length !== 6 || typeof value.project !== 'string'
+  if (!object(value) || Object.keys(value).some(key => !['project', 'archiveSha256', 'contractSha256',
+    'cookies', 'maxRuntimeMinutes', 'idleTimeoutMinutes', 'resources'].includes(key)) || typeof value.project !== 'string'
       || typeof value.archiveSha256 !== 'string' || typeof value.contractSha256 !== 'string'
       || !digestPattern.test(value.contractSha256) || !validCookies(value.cookies)
       || typeof value.maxRuntimeMinutes !== 'number' || !Number.isInteger(value.maxRuntimeMinutes)
       || value.maxRuntimeMinutes < 1 || value.maxRuntimeMinutes > 60
       || typeof value.idleTimeoutMinutes !== 'number' || !Number.isInteger(value.idleTimeoutMinutes)
       || value.idleTimeoutMinutes < 1 || value.idleTimeoutMinutes > Math.min(20, value.maxRuntimeMinutes)) return;
-  const { project, archiveSha256, contractSha256, maxRuntimeMinutes, idleTimeoutMinutes, cookies } = value;
-  return target({ project, archiveSha256, contractSha256, maxRuntimeMinutes, idleTimeoutMinutes, cookies }, cookies);
+  const { project, archiveSha256, contractSha256, maxRuntimeMinutes, idleTimeoutMinutes, cookies, resources } = value;
+  if (resources !== undefined && !validResources(resources)) return;
+  return target({ project, archiveSha256, contractSha256, maxRuntimeMinutes, idleTimeoutMinutes, cookies,
+    ...(resources && { resources }) }, cookies);
 }
 
+function validResources(value: unknown): value is ReleaseResources {
+  return object(value) && Object.keys(value).length === 3
+    && typeof value.memoryMiB === 'number' && Number.isInteger(value.memoryMiB)
+    && value.memoryMiB >= 16 && value.memoryMiB <= 256
+    && typeof value.outbound === 'boolean' && typeof value.persistent === 'boolean';
+}
 function validCookies(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 8 && new Set(value).size === value.length
     && value.every(cookie => typeof cookie === 'string' && cookiePattern.test(cookie));

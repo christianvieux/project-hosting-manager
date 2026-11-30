@@ -120,12 +120,12 @@ export async function inspect(id: string) {
   return { contract: record.contract, fingerprint: record.fingerprint, approved: await approved(record),
     history: history.filter(hash => hash !== record.fingerprint).sort(),
     removalBlock: await removalBlock(id).catch(() => 'Inspect the compatibility registry before removing this application.'),
-    localSettings: await settings(record.contract) };
+    localSettings: await localSettings(record.contract) };
 }
 
 export async function inspectEnvironment(id: string, parameterState?: Parameters<typeof environmentReport>[3]) {
   const { contract } = await current(id);
-  return environmentReport(contract, await settings(contract), process.env, parameterState);
+  return environmentReport(contract, await localSettings(contract), process.env, parameterState);
 }
 
 export async function unregister(id: string, fingerprint: string | undefined, assertUnpublished: (id: string) => Promise<void>) {
@@ -211,7 +211,7 @@ export async function restore(record: RecordEntry, hash: unknown) {
   return saveContract(bytes, true);
 }
 
-async function settings(contract: Contract): Promise<NodeJS.ProcessEnv> {
+export async function localSettings(contract: Contract): Promise<NodeJS.ProcessEnv> {
   const file = await workspacePath('state/console/environment/' + contract.id + '.json');
   const source = await readFile(file, 'utf8').catch(missing);
   const values = source === undefined ? {} : object(JSON.parse(source));
@@ -307,7 +307,7 @@ export async function runLocal(record: RecordEntry, operation: Parameters<typeof
     const { quoteFolioLogs } = await import('./runtime.ts');
     return quoteFolioLogs(record);
   }
-  return portable(record, operation, { settings: await settings(contract), consoleLogs: true });
+  return portable(record, operation, { settings: await localSettings(contract), consoleLogs: true });
 }
 
 export function showLogs(text: string) {

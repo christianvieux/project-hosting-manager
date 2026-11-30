@@ -91,6 +91,9 @@ TLS certificates and use hostnames for approved services.
 Set `release.production.storage` to `{"persistent":true}` to mount the
 application's own writable directory at `/var/lib/phm-data`. The app runs as
 UID/GID 1000. Keep initialization and migration in the reviewed container.
+Shared production limits that filesystem to 256 MiB. The published catalog
+derives a reservation from the approved service memory, outbound policy,
+and storage opt-in. The same contract format applies to existing releases.
 Local drivers keep their existing configuration.
 
 Visitor access is a catalog option selected at publication, using

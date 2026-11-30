@@ -102,7 +102,8 @@ const messages = {
   checking: 'Checking availability…',
   sleeping: 'The demo is available to start.',
   busy: 'Another demo is using the shared server. Check back when its session ends.',
-  stopping: 'The shared server is shutting down. You can start the demo once it becomes available.',
+  capacity: 'The server has reached its capacity. Check again when another demo has finished.',
+  stopping: 'The demo is finishing shutdown. Check again shortly.',
   not_published: 'This demo is currently unpublished.',
   unavailable: 'We couldn’t check the demo. Try checking availability again.',
 };
@@ -187,16 +188,16 @@ function render(data, received = Date.now()) {
     location.replace('/app');
     return;
   }
-  if (starting || data.state === 'busy' || data.state === 'stopping' || failed || data.state === 'not_published') eligible = false;
+  if (starting || ['busy', 'capacity', 'stopping', 'not_published'].includes(data.state) || failed) eligible = false;
   announce(starting ? stages[steps[latestStage].dataset.step]
     : pending ? uncertain || 'Requesting startup…'
     : failed ? (data.reason === 'startup_timeout' ? 'The demo didn’t become ready in time.' : 'The demo failed to start.')
-      + (data.releasing ? ' The shared server is finishing shutdown.' : ' You can try again.')
+      + (data.releasing ? ' The demo is finishing shutdown.' : ' You can try again.')
     : messages[data.state] ?? messages.unavailable);
   launch.hidden = !(starting || data.state === 'sleeping' || (failed && !data.releasing));
   launch.disabled = Boolean(starting || pending || requesting || checking || (failed && recentAttempt()));
   launch.textContent = failed ? 'Retry startup' : 'Start demo';
-  refresh.hidden = !['busy', 'stopping', 'unavailable'].includes(data.state) || !launch.hidden;
+  refresh.hidden = !['busy', 'capacity', 'stopping', 'unavailable'].includes(data.state) || !launch.hidden;
   refresh.disabled = checking;
 }
 function schedule(delay = state.state === 'starting' || recentAttempt() ? startPoll : 8500) {
@@ -204,7 +205,7 @@ function schedule(delay = state.state === 'starting' || recentAttempt() ? startP
   if (visible() && !redirecting) timer = setTimeout(check, delay);
 }
 function follow() {
-  if (recentAttempt() || state.releasing || ['starting', 'busy', 'stopping', 'checking'].includes(state.state)
+  if (recentAttempt() || state.releasing || ['starting', 'busy', 'capacity', 'stopping', 'checking'].includes(state.state)
       || (state.state === 'unavailable' && !state.reason)) schedule();
 }
 async function check() {
@@ -274,7 +275,9 @@ async function requestStart() {
       } else if (response.status === 429) {
         uncertain = 'Start requests are temporarily limited. Checking availability…';
         announce(uncertain);
-      } else if (response.status !== 409) {
+      } else if (response.status === 409) {
+        render(await response.json());
+      } else {
         throw new Error('Start outcome unknown');
       }
     });

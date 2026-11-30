@@ -35,8 +35,9 @@ npm run phm -- stop hello
 
 The curl command returns `Hello from PHM.` while the app is ready. Native
 lifecycle limits also stop an expired run. A direct local Docker launch is
-a manual session until stopped. For required ordinary settings, export
-the names declared in the contract before starting. Set `local: true` on
+a manual session until stopped. The CLI and Console read the same saved
+ordinary settings and use the shell environment for values absent from
+the workspace. Set `local: true` on
 secret references you want locally and place their values in
 `workspace/secrets/<id>/<NAME>` with mode `0600`. Keep local settings and
 credentials out of the build context.
@@ -172,19 +173,83 @@ npm run phm -- activate "$id"
 npm run phm -- production-status
 ```
 
-Activation starts billable capacity when the shared host is free. Wait for
-readiness, then open the published visitor URL or the applicable operator
-`/app` route. Wait for a busy lease to clear before trying again. API Gateway
-throttles requests and PHM permits repeated sessions throughout the day.
+The first accepted application starts billable EC2 capacity. Additional
+applications can start when the shared host has sufficient capacity. Wait for
+readiness, then open the visitor URL or the operator `/app` route.
 
 ```sh
 npm run phm -- production-stop
 npm run phm -- production-status
 ```
 
-Shutdown is asynchronous. Wait for an idle lease and confirm EC2 is
-stopped. If the profile lacks lease access, use the existing launcher and
-a separately authorized EC2 check.
+In shared mode, use `production-stop <id>` to stop one application,
+`production-restart <id>` to start its currently published release after
+cleanup, and `production-logs <id>` to read available output for a ready
+application. Releases declaring secrets use startup diagnostics in the
+managed journal. The Console exposes the same controls.
+
+Shutdown is asynchronous. With shared mode enabled, an unscoped shutdown
+requests cleanup for all sessions. Wait for EC2 to stop after cleanup.
+If the profile lacks state access, use the existing launcher and a
+separately authorized EC2 check.
+
+## Enable shared production sessions
+
+Schedule a maintenance window. Suspend visitor launches and operator
+activations, then drain all managed and compatibility sessions. Record
+the installed bundle hashes, instance configuration,
+catalog and idle host items, watchdog units, and current app data backups.
+Preserve the existing instance and encrypted root volume.
+
+The existing PHM control Lambda can hold the maintenance window. Setting
+its reserved concurrency to zero blocks visitor and operator activations
+while the proxy and scheduled sweep remain available. Drain through the
+normal stop controls before taking the hold, then verify the idle lease
+and stopped instance again. Record the prior concurrency and keep the hold
+in the reviewed migration plans until the host, controller, and releases
+are ready. Verify the quiesced database copy before switching the host runtime.
+
+The resize configuration sets `host_instance_type = "t3.small"` and keeps
+Standard CPU credits. Keep the deployed AMI ID, bootstrap bundle, subnet,
+private address, and root volume settings. With launches suspended and the
+host stopped, review a saved Terraform plan for an in-place
+`aws_instance.host` update. Halt if Terraform plans instance replacement,
+volume replacement, or unrelated changes. Confirm the same instance and
+volume IDs and the credit mode before resuming launches. The shared
+application memory budget defaults to 1,408 MiB on the small.
+
+Install the reviewed managed host bundle and its watchdog using the in-place
+runbook. Confirm the host service and timer before enabling
+`enable_shared_host` on the Lambda stack. Supply a measured
+`host_application_memory_mib` budget appropriate to the instance. Start
+with one managed release, verify cleanup and host shutdown, then verify
+parallel starts on the existing visitor hostnames. After updating the
+controller, set `PHM_SHARED_HOST=1` in the publishing terminal or Console
+process to record the exact memory, outbound, and persistent storage
+profile for admission when republishing approved contracts. Existing
+catalog entries use the maximum profile.
+
+For an existing persistent app, verify its stopped database backup and size
+before its first shared-mode activation. PHM copies
+`state/persistent/<id>` into `state/volumes/<id>.ext4` on the same encrypted
+disk. It preallocates 256 MiB and mounts the filesystem at
+`state/volumes/<id>`. Check data and application integrity after the first
+start and restart. The old directory is a migration input once the image
+exists, and current writes live in the image.
+
+To roll back, prevent starts, drain all sessions, and stop EC2 after backing
+up the new filesystems. Before restoring an older runtime, copy current app
+data from each ext4 image into its former directory with the
+application stopped. Verify database integrity and UID/GID 1000 ownership.
+Keep the image and prior data copy until the restored app passes checks.
+Restore the previous Lambda and host bundles, watchdog units, and idle host
+item. If the previous Lambda catalog reader predates resource metadata,
+restore its catalog shape by removing the `resources` field from republished
+entries and retain their immutable digests and public settings. Confirm
+hostname routing, readiness, and shutdown against one release first.
+To revert the resize, use `host_instance_type = "t3.micro"` in a separate
+reviewed in-place plan with the host stopped. The default application
+memory budget returns to 640 MiB.
 
 ### Update, roll back, or unpublish
 
@@ -228,13 +293,13 @@ are outside this workflow.
 Publish with `npm run phm -- publish "$id" "$archive" --public` only when
 anonymous visitor launches are approved. A ready release opens directly.
 Opening a stopped demo in a visible browser submits a same-origin launch
-POST. **Start demo** remains available as a fallback when the server is
-idle. GET and HEAD requests, link previews that do not run a visible page,
+POST. **Start demo** remains available when the application can start.
+GET and HEAD requests, link previews that do not run a visible page,
 and status checks do not reserve the host. The launcher follows recorded
 startup stages and elapsed time, shares recent status and launch attempts
-across tabs on the same hostname, and opens the app on readiness. A busy
-host continues serving its current session. Status checks do not extend
-the session. Use the [local preview](development.md#preview-the-public-visitor-launcher)
+across tabs on the same hostname, and opens the app on readiness. A full
+host keeps serving its active applications. Status checks preserve their
+deadlines. Use the [local preview](development.md#preview-the-public-visitor-launcher)
 before rollout.
 The environment uses a wildcard project-domain API mapping and one wildcard
 DNS CNAME, such as `*.projects.example.com`. An approved release published
@@ -320,6 +385,15 @@ with single requests for the same assets through the public route.
 Check EC2 CPU utilization and `CPUCreditBalance` separately from HTTP
 throttling. A verified image hit avoids archive work, and the host can
 still run out of CPU credits under repeated starts.
+
+For image-heavy releases, verify reuse rights and availability before using
+a direct publisher URL. Keep the reviewed bundled asset as a fallback and
+defer below-the-fold images. The visitor proxy accepts an explicit
+`Cache-Control: public, max-age=…` on eligible raster responses and emits a
+browser-only policy capped at one hour. HTML, API responses, the shared
+operator route, and cookie-bearing responses keep their existing no-store
+policy. Compare cold and warm Chromium navigation before requesting any
+capacity or delivery changes.
 
 Use the [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.

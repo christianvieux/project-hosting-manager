@@ -76,15 +76,27 @@ function scopedCookies(cookies: string[] | undefined, names: readonly string[]):
   });
 }
 
+function publicImageAge(event: GatewayEvent, requestHeaders: Headers, responseHeaders: Headers, status: number | undefined,
+  hasCookies: boolean) {
+  if (!['GET', 'HEAD'].includes(event.requestContext.http.method) || event.rawQueryString || requestHeaders.authorization
+    || requestHeaders.range || status !== 200 || hasCookies
+    || !/\.(?:jpe?g|png|webp|avif|gif)$/.test(event.rawPath)
+    || !/^image\/(?:jpeg|png|webp|avif|gif)$/i.test(responseHeaders['content-type'] ?? '')
+    || /(?:^|,)\s*(?:cookie|authorization|\*)\s*(?:,|$)/i.test(responseHeaders.vary ?? '')) return 0;
+  const policy = /^public,\s*max-age=([0-9]{1,5})$/i.exec(responseHeaders['cache-control'] ?? '');
+  return policy ? Math.min(Number(policy[1]), 3600) : 0;
+}
+
 export async function forward(
   event: GatewayEvent, hostname: string, port: number, onFailure?: (reason: string) => void, scope?: OriginScope,
-  socketPath?: string,
+  socketPath?: string, privateOrigin = false,
 ): Promise<GatewayResponse> {
   const path = event.rawPath;
-  if (path !== '/__ready' && !appPath(path)) return json(404, { error: 'not found' });
+  if (path !== '/__ready' && !(path === '/__logs' && scope) && !appPath(path)) return json(404, { error: 'not found' });
   const body = Buffer.from(event.body ?? '', event.isBase64Encoded ? 'base64' : 'utf8');
   if (body.length > bodyLimit) return json(413, { error: 'request too large' });
   const headers = filterHeaders(event.headers ?? {});
+  const imageRequest = { authorization: headers.authorization, range: headers.range };
   headers.host = scope?.originHost ?? event.requestContext.domainName;
   headers['x-forwarded-proto'] = 'https';
   if (event.cookies?.length) headers.cookie = event.cookies.join('; ');
@@ -137,11 +149,14 @@ export async function forward(
             const policy = responseHeaders[key];
             responseHeaders[key] = policy ? `${policy}, worker-src 'none'` : "worker-src 'none'";
           }
+          const age = privateOrigin || scope?.originHost ? publicImageAge(event, imageRequest, responseHeaders, response.statusCode,
+            Boolean(cookies?.length)) : 0;
+          const cacheControl = age ? (privateOrigin ? 'public' : 'private') + ', max-age=' + age : 'no-store';
           resolve({
             statusCode: response.statusCode ?? 502,
             cookies: scope ? scopedCookies(cookies, scope.cookies) : cookies,
             body: Buffer.concat(chunks).toString('base64'),
-            headers: { ...responseHeaders, 'cache-control': 'no-store' }, isBase64Encoded: true,
+            headers: { ...responseHeaders, 'cache-control': cacheControl }, isBase64Encoded: true,
           });
         });
       });

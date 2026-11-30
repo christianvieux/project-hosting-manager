@@ -1,5 +1,6 @@
 import type { Lease } from './lease.ts';
 import type { ManagedTarget, Release } from './releases.ts';
+import type { ActivationResult } from './shared-host.ts';
 import { json, type GatewayEvent } from './routing.ts';
 
 const projectPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -49,7 +50,7 @@ export function projectStatus(project: string, target: ManagedTarget | undefined
 
 export function createVisitor(page: string, readStatus: (project: string, target: ManagedTarget) => Promise<ReturnType<typeof projectStatus>>,
   readTarget: (project: string) => Promise<ManagedTarget | undefined>,
-  activate: (release: Release) => Promise<'accepted' | 'busy'>,
+  activate: (release: Release) => Promise<ActivationResult>,
   reportError: (error: unknown) => void, previewOrigin?: string) {
   const template = page.replace('<!-- icon -->', iconUrl);
   return async (event: GatewayEvent, project: string) => {
@@ -73,7 +74,7 @@ export function createVisitor(page: string, readStatus: (project: string, target
       }
       if (launch) {
         const result = await activate(entry.release);
-        return json(result === 'accepted' ? 202 : 409, { project, state: result === 'accepted' ? 'starting' : 'busy',
+        return json(result === 'accepted' ? 202 : 409, { project, state: result === 'accepted' ? 'starting' : result,
           ...(result === 'accepted' && { stage: 'compute' }) });
       }
       const status = await readStatus(project, entry);

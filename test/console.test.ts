@@ -450,3 +450,116 @@ test('local lifecycle evidence is private and tied to the exact Docker launch', 
     state: 'failed', detail: 'The startup operation ended before its driver finished.',
   });
 });
+
+test('production Console reports shared applications and scopes lifecycle requests', async t => {
+  const { production } = await import('../src/production.ts');
+  const home = await mkdtemp(join(tmpdir(), 'phm-console-shared-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'activation');
+  const previousTable = process.env.PHM_LEASE_TABLE;
+  const previousToken = process.env.PHM_ACTIVATION_TOKEN_FILE;
+  process.env.PHM_LEASE_TABLE = 'mock-lease';
+  process.env.PHM_ACTIVATION_TOKEN_FILE = file;
+  t.after(() => {
+    if (previousTable === undefined) delete process.env.PHM_LEASE_TABLE;
+    else process.env.PHM_LEASE_TABLE = previousTable;
+    if (previousToken === undefined) delete process.env.PHM_ACTIVATION_TOKEN_FILE;
+    else process.env.PHM_ACTIVATION_TOKEN_FILE = previousToken;
+  });
+  await writeFile(file, '5'.repeat(64), { mode: 0o600 });
+  const now = Date.now();
+  const app = (project: string) => ({ version: project, phase: 'active', day: 1, starts: 2, startedAt: now,
+    release: { project, archiveSha256: 'a'.repeat(64), contractSha256: 'c'.repeat(64),
+      resources: { memoryMiB: 64, outbound: false, persistent: false } } });
+  const row = { schema: 2, version: 'host', phase: 'active', day: 1, starts: 2,
+    capacity: { memoryMiB: 640, cpuMillis: 1900, storageMiB: 3072 },
+    apps: { first: { ...app('first'), readyAt: now, lastActivity: now }, second: app('second') } };
+  let saved: object = row;
+  let creditReads = 0;
+  async function aws(args: string[]) {
+    if (args[0] === 'sts') return { Account: 'fixture', Arn: 'fixture' };
+    if (args[0] === 'ec2') return { Reservations: [{ Instances: [{ State: { Name: 'running' } }] }] };
+    if (args[0] === 'cloudwatch') {
+      creditReads++;
+      assert.ok(args.includes('CPUCreditBalance'));
+      return { Datapoints: [{ Average: 2, Timestamp: new Date(now - 300_000).toISOString() },
+        { Average: 0.125, Timestamp: new Date(now).toISOString() }] };
+    }
+    const key = JSON.parse(args[args.indexOf('--key') + 1]).pk.S;
+    return key === 'host' ? { Item: { lease: { S: JSON.stringify(saved) } } } : {};
+  }
+  const requests: [string, string | null, string | null][] = [];
+  const launcher: typeof fetch = async (url, options) => {
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('x-phm-activation'), '5'.repeat(64));
+    assert.equal(headers.get('origin'), 'https://demo.example.com');
+    requests.push([String(url), headers.get('x-phm-project'), headers.get('x-phm-restart')]);
+    if (headers.get('x-phm-project') === 'full') return new Response('{"state":"capacity"}', { status: 409 });
+    if (String(url).endsWith('/logs')) return new Response('fixture stdout');
+    return new Response('{"state":"accepted"}', { status: 202 });
+  };
+  const client = production({ profile: 'operator', table: 'mock-lease', instance: 'i-123',
+    launcher: 'https://demo.example.com', projectDomain: 'projects.example.com' }, 'https://demo.example.com', aws, launcher);
+  const result = await client.status();
+  const lease = result.lease && 'value' in result.lease ? result.lease.value : undefined;
+  assert.ok(lease && 'applications' in lease && lease.applications && lease.capacity);
+  assert.deepEqual(lease.applications.map(entry => [entry.project, entry.ready]), [['first', true], ['second', false]]);
+  assert.deepEqual(lease.capacity.available, { memoryMiB: 464, cpuMillis: 800, storageMiB: 1536 });
+  assert.deepEqual(result.credits, { balance: 0.125, at: now });
+  await client.status();
+  assert.equal(creditReads, 1);
+  await assert.rejects(client.assertUnpublished('second'), /Stop the production session/);
+  await assert.rejects(client.control('start', 'full'), /insufficient capacity/);
+  await client.control('stop', 'first');
+  await client.control('restart', 'second');
+  assert.equal(await client.control('logs', 'first'), 'fixture stdout');
+  assert.deepEqual(requests.slice(1), [
+    ['https://demo.example.com/__phm/stop', 'first', null],
+    ['https://demo.example.com/__phm/start', 'second', '1'],
+    ['https://demo.example.com/__phm/logs', 'first', null],
+  ]);
+  saved = app('first');
+  await assert.rejects(client.control('stop', 'second'), /require the shared production runtime/);
+  assert.equal(requests.length, 4);
+});
+
+test('local shared review accepts scoped start and blocks cloud operations', async t => {
+  const { makeConsole } = await import('../src/console/server.ts');
+  const home = await mkdtemp(join(tmpdir(), 'phm-review-console-'));
+  const previous = process.env.PHM_HOME;
+  process.env.PHM_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PHM_HOME;
+    else process.env.PHM_HOME = previous;
+    await rm(home, { force: true, recursive: true });
+  });
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const actions: [string, string | undefined][] = [];
+  const { server, origin } = await makeConsole(address.port, async () => true, {
+    async status() { return { checkedAt: Date.now(), configured: true, connection: { value: 'Connected' } }; },
+    async control(operation, id) { actions.push([operation, id]); return 'Accepted'; },
+  });
+  server.listen(address.port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const headers = { origin, 'x-phm-console': '1', 'content-type': 'application/json' };
+  const login = await fetch(origin + '/api/login', { method: 'POST', headers, body: JSON.stringify({ password: 'fixture' }) });
+  const { csrf, review } = await login.json();
+  assert.equal(review, true);
+  const cookie = login.headers.getSetCookie()[0].split(';', 1)[0];
+  const post = (body: object) => fetch(origin + '/api/operation', { method: 'POST',
+    headers: { ...headers, cookie, 'x-phm-csrf': csrf }, body: JSON.stringify(body) });
+  assert.equal((await post({ operation: 'publish', id: 'test-app' })).status, 400);
+  assert.equal((await post({ operation: 'production-stop', id: 'test-app' })).status, 400);
+  assert.equal((await post({ operation: 'activate', id: 'test-app' })).status, 202);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const jobs = await fetch(origin + '/api/jobs', { headers: { cookie, 'x-phm-console': '1' } }).then(r => r.json());
+    if (jobs[0]?.state === 'succeeded') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(actions, [['start', 'test-app']]);
+});

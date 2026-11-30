@@ -19,8 +19,9 @@ from their reviewed packages in the workspace.
 On a trusted Linux Docker daemon with `node:24-bookworm-slim` and
 `ubuntu:24.04` available locally, run
 `PHM_DOCKER_SMOKE=1 node --test test/managed-workflow.test.ts`. The disposable
-fixture exercises local native execution, local Docker, and the packaged
-production origin with mock S3, DynamoDB, and Parameter Store.
+fixture exercises local native execution, local Docker, and concurrent
+application sessions through the packaged production origin with mock S3,
+DynamoDB, and Parameter Store.
 
 Use Chromium or another local browser to exercise registration, approval,
 startup, failure recovery, and logout after UI changes. Use a disposable
@@ -33,8 +34,9 @@ for Terraform validation with a mock provider.
 
 From the PHM checkout, run `npm run preview:visitor` with Node.js 24.
 The server binds to loopback and uses the production launcher, visitor
-routes, and lease controller with in-memory state. EC2 and the application
-response are simulated. This preview does not use Docker, AWS credentials,
+routes, and controller with in-memory state. The Recipes, QuoteFolio, and
+ChapterList hostnames share one simulated EC2 host. The other hostnames
+provide isolated scenarios. Application content is simulated. This preview does not use Docker, AWS credentials,
 or application data.
 
 | Preview | Browser URL |

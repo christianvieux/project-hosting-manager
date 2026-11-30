@@ -4,6 +4,7 @@ const $ = selector => document.querySelector(selector);
 const page = $('#page');
 const noticeBox = $('#notice');
 let csrf = '';
+let sharedReview = false;
 let draft = { value: blankContract() };
 let selected = null;
 const registry = {};
@@ -66,6 +67,7 @@ function notify(text, error = false, links = []) {
 
 function showLogin(message = '') {
   csrf = '';
+  sharedReview = false;
   selected = null;
   draft = { value: blankContract() };
   for (const resource of [registry, runtimeStatus, productionStatus, activityStatus]) {
@@ -126,6 +128,7 @@ function load(resource, path, update, received) {
 
 function showShell(session) {
   csrf = session.csrf;
+  sharedReview = session.review === true;
   $('#login').hidden = true;
   $('#shell').hidden = false;
   render();
@@ -177,23 +180,27 @@ $('#confirm-form').addEventListener('submit', event => {
   if (event.submitter?.value === 'cancel') dialog.returnValue = 'cancel';
 });
 
-const awsOperations = ['publish', 'unpublish', 'activate', 'production-stop'];
+const productionLifecycle = ['activate', 'production-stop', 'production-restart'];
+const awsOperations = ['publish', 'unpublish', ...productionLifecycle];
 const lifecycleOperations = ['start', 'stop', 'restart'];
 const jobScope = job => awsOperations.includes(job.operation) ? 'aws' : 'local';
 const activityLink = (job, label = 'View operation in Activity') => nav(label, 'activity', '', jobScope(job), job.id);
 const jobTitle = job => job.operation.replaceAll('-', ' ') + (job.application ? ' / ' + job.application : '');
 const appBusy = id => [...submitting.values()].some(action => action.id === id)
   || jobs.some(job => job.application === id && job.state === 'running');
-const awsBusy = () => Boolean(productionStatus.request)
-  || [...submitting.values()].some(action => action.environment === 'aws' || action.operation === 'remove')
-  || jobs.some(job => job.state === 'running' && (jobScope(job) === 'aws' || job.operation === 'remove'));
+const awsBusy = id => Boolean(productionStatus.request)
+  || [...submitting.values()].some(action => (action.environment === 'aws' || action.operation === 'remove')
+    && (!id || !action.id || !productionLifecycle.includes(action.operation) || action.id === id))
+  || jobs.some(job => job.state === 'running' && (jobScope(job) === 'aws' || job.operation === 'remove')
+    && (!id || !job.application || !productionLifecycle.includes(job.operation) || job.application === id));
 
 async function runOperation(operation, options = {}, prompt = null) {
   const environment = jobScope({ operation });
   const key = options.id ?? operation;
   const session = csrf;
   const touchesProduction = environment === 'aws' || operation === 'remove';
-  const blocked = () => (options.id && appBusy(options.id)) || (touchesProduction && awsBusy());
+  const independent = productionStatus.value?.lease?.value?.applications && productionLifecycle.includes(operation);
+  const blocked = () => (options.id && appBusy(options.id)) || (touchesProduction && awsBusy(independent ? options.id : undefined));
   if (dialog.open || blocked()) return;
   const submission = { id: options.id, environment, operation };
   try {
@@ -310,33 +317,50 @@ const productionStages = {
   failed: 'Startup failed',
 };
 
+function productionSession(session) {
+  if (!session) return 'Stopped';
+  if (session.restart) return 'Restarting';
+  if (session.phase === 'stopping') return 'Stopping';
+  if (session.stage === 'failed' || session.phase === 'idle' && session.failure) return 'Failed';
+  if (session.ready) return 'Ready';
+  if (session.phase === 'active') return productionStages[session.stage] ?? 'Waiting for cleanup';
+  return 'Stopped';
+}
+
 function productionPanel() {
   const production = productionStatus.value;
   const lease = production?.lease?.value;
-  return panel('Production environment',
+  const capacity = lease?.capacity;
+  const credits = production?.credits;
+  return panel(sharedReview ? 'Shared host' : 'Production environment',
     production ? list([
-      ['AWS connection', production.connection.value ?? (production.connection.error ? 'Error' : 'Unconfigured')],
+      [sharedReview ? 'Docker connection' : 'AWS connection', production.connection.value ?? (production.connection.error ? 'Error' : 'Unconfigured')],
       ['Host availability', productionValue(production.host?.value)],
-      ['Lease phase', productionValue(lease?.phase)],
-      ['Current application', lease ? lease.project ?? 'No active application' : 'Unavailable'],
-      ['Readiness', lease ? (lease.phase === 'idle' ? 'Host idle' : lease.ready ? 'Ready' : productionStages[lease.stage] ?? 'Not ready') : 'Unavailable'],
-      ['Session started', lease?.startedAt ? time(lease.startedAt) : '—'],
-      ['Next shutdown deadline', lease?.deadline ? time(lease.deadline) : '—'],
-      ['Recent startup failure', lease ? lease.failure ?? 'None recorded' : 'Unavailable'],
+      ['Host phase', productionValue(lease?.phase)],
+      lease?.applications ? ['Active applications', lease.applications.filter(app => app.phase !== 'idle').length]
+        : ['Current application', lease?.project ?? '—'],
+      lease?.project && ['Readiness', productionSession(lease)],
+      lease?.deadline && ['Session deadline', time(lease.deadline)],
+      capacity && ['Available memory', capacity.available.memoryMiB + ' of ' + capacity.total.memoryMiB + ' MiB'],
+      capacity && ['Available CPU', capacity.available.cpuMillis / 1000 + ' of ' + capacity.total.cpuMillis / 1000 + ' vCPU'],
+      capacity && ['Available storage budget', capacity.available.storageMiB + ' of ' + capacity.total.storageMiB + ' MiB'],
+      !sharedReview && ['CPU credit balance', credits ? credits.balance.toLocaleString(undefined, { maximumFractionDigits: 3 })
+        + ' · ' + time(credits.at) : 'Unavailable'],
       ['Last checked', time(production.checkedAt)],
-    ]) : !productionStatus.error && loading('Checking the AWS connection and production resources…'),
+    ].filter(Boolean)) : !productionStatus.error && loading('Checking the AWS connection and production resources…'),
     feedback(productionStatus, 'production status'),
     production && ['connection', 'catalog', 'lease', 'host'].map(key => {
       const result = production[key];
       const issue = result?.error ?? result?.unavailable;
       return issue && paragraph(key[0].toUpperCase() + key.slice(1) + ' · ' + issue, result.error ? 'error-text' : 'muted');
     }),
-    actions(productionRefresh(), nav('AWS settings', 'settings'),
-      route() !== 'diagnostics' && nav('AWS troubleshooting', 'diagnostics'), production?.launcher && external(production.launcher, 'Open production launcher')));
+    actions(productionRefresh(), !sharedReview && nav('AWS settings', 'settings'),
+      route() !== 'diagnostics' && nav('Diagnostics', 'diagnostics'), production?.launcher && external(production.launcher, 'Open production launcher')));
 }
 
 const productionViews = ['overview', 'applications', 'diagnostics', 'deployment', 'environment'];
-const productionRefresh = () => refresh('Check production', productionStatus, refreshProduction);
+const reviewViews = ['overview', 'applications', 'diagnostics', 'activity'];
+const productionRefresh = () => refresh(sharedReview ? 'Refresh shared host' : 'Check production', productionStatus, refreshProduction);
 function updateProduction() {
   if (scope() !== 'aws') { updateRuntime(); return; }
   if (!productionViews.includes(route())) return;
@@ -454,10 +478,12 @@ function overview() {
 
 function awsOverview() {
   const production = productionStatus.value;
-  return [section('AWS overview', 'Connection, permissions, and production activity.'),
+  return [section(sharedReview ? 'Local shared-host review' : 'AWS overview',
+    sharedReview ? 'Real Docker applications with local review data.' : 'Connection, permissions, and production activity.'),
     el('div', { class: 'stack' },
-      metrics(metric('Published applications', productionValue(production?.catalog?.value?.length), 'Managed AWS catalog'),
-        metric('Production host', productionValue(production?.host?.value), 'EC2 state')),
+      metrics(metric(sharedReview ? 'Review applications' : 'Published applications', productionValue(production?.catalog?.value?.length),
+        sharedReview ? 'Pinned releases' : 'Managed AWS catalog'),
+      metric(sharedReview ? 'Shared host' : 'Production host', productionValue(production?.host?.value), sharedReview ? 'Local state' : 'EC2 state')),
       productionPanel(),
       panel('Recent failures', el('div', { 'data-activity': 'failures' }), actions(nav('Open Activity', 'activity'))))];
 }
@@ -695,44 +721,65 @@ function productionApps() {
   const apps = production?.catalog?.value;
   const lease = production?.lease?.value;
   const host = production?.host?.value;
+  const sharedHost = Array.isArray(lease?.applications);
+  const runningApps = lease?.applications ?? (lease?.project ? [lease] : []);
+  const active = new Map(runningApps.map(app => [app.project, app]));
+  const operatorProject = runningApps.find(app => app.phase === 'active')?.project;
+  const rows = apps?.concat(runningApps.filter(app => app.phase !== 'idle' && !apps.some(entry => entry.id === app.project))
+    .map(app => ({ id: app.project, contractSha256: app.fingerprint, unpublished: true })));
   const connected = Boolean(production?.connection?.value);
   const available = connected && production.configured;
   const busy = awsBusy() || Boolean(productionStatus.error);
-  const canActivate = available && !busy && (!lease || lease.phase === 'idle')
-    && (!host || host === 'stopped');
+  const canActivate = available && (sharedHost ? lease.phase !== 'stopping'
+    : (!lease || lease.phase === 'idle') && (!host || host === 'stopped'));
   const issue = production?.catalog?.error ?? production?.connection?.error;
   const unavailable = production?.catalog?.unavailable ?? production?.connection?.unavailable;
-  return panel('Published applications', actions(productionRefresh(), nav('AWS settings', 'settings')),
+  return panel(sharedReview ? 'Review applications' : 'Published applications',
+    actions(productionRefresh(), !sharedReview && nav('AWS settings', 'settings')),
     feedback(productionStatus, 'production status'),
     apps === undefined ? issue ? paragraph(issue, 'error-text')
       : production ? paragraph(unavailable ?? 'The production catalog is unavailable.')
         : !productionStatus.error && loading('Checking the AWS catalog…')
-      : !apps.length ? paragraph('The managed production catalog has no published releases.')
-        : table(['Application', 'Approved contract', 'Access', 'Status', 'Operations'], apps.map(app => {
-          const running = lease?.project === app.id && lease?.fingerprint === app.contractSha256 && lease?.ready;
+      : !rows.length ? paragraph('The managed production catalog has no published releases.')
+        : table(['Application', 'Approved contract', 'Access', 'Status', 'Operations'], rows.map(app => {
+          const session = active.get(app.id);
+          const running = session?.phase === 'active';
+          const earlier = running && session.fingerprint !== app.contractSha256;
+          const appBlocked = (sharedHost ? awsBusy(app.id) || Boolean(productionStatus.error) : busy) || appBusy(app.id);
           const publicLink = app.public && app.url;
-          return [app.id, el('code', { title: app.contractSha256 }, app.contractSha256.slice(0, 12)),
-            publicLink ? external(publicLink, 'Visitor URL') : external(production.launcher, 'Operator launcher'),
-            lease ? lease.project !== app.id ? 'Published'
-              : lease.fingerprint !== app.contractSha256 ? 'Earlier release active'
-                : running ? 'Ready' : lease.phase : 'Unavailable',
-            actions(running && external(publicLink || (production.launcher && production.launcher + '/app'), 'Open application'),
-              button('Activate', () => runOperation('activate', { id: app.id },
-                ['Activate production', 'This starts billable EC2 capacity.', app.id]),
-              undefined, !canActivate || appBusy(app.id)),
-              button('Unpublish', () => runOperation('unpublish', { id: app.id },
+          const open = session?.ready && (publicLink && !earlier ? publicLink
+            : operatorProject === app.id && production.launcher && production.launcher + '/app');
+          return [app.id, app.contractSha256 ? el('code', { title: app.contractSha256 }, app.contractSha256.slice(0, 12)) : '—',
+            app.unpublished ? 'Unpublished' : publicLink ? external(publicLink, 'Visitor URL') : external(production.launcher, 'Operator launcher'),
+            lease ? el('div', {}, productionSession(session) + (earlier ? ' · Earlier release' : ''),
+              session?.deadline && paragraph((session.phase === 'stopping' ? 'Cleanup deadline ' : 'Session deadline ') + time(session.deadline))) : 'Unavailable',
+            actions(open && external(open, 'Open application'),
+              button(sharedReview ? 'Start' : 'Activate', () => runOperation('activate', { id: app.id },
+                sharedReview ? null : ['Activate production', 'This starts billable EC2 capacity.', app.id]),
+              undefined, !canActivate || appBlocked || Boolean(session && session.phase !== 'idle') || app.unpublished),
+              sharedHost && session && session.phase !== 'idle' && button('Stop', () => runOperation('production-stop', { id: app.id },
+                [sharedReview ? 'Stop application' : 'Stop production application', 'This ends the application session after cleanup.', app.id]),
+              undefined, !available || appBlocked || session.phase === 'stopping' && !session.restart),
+              sharedHost && running && !app.unpublished && button('Restart', () => runOperation('production-restart', { id: app.id },
+                [sharedReview ? 'Restart application' : 'Restart production application', 'This starts the selected release after cleanup.', app.id]),
+              undefined, !available || appBlocked),
+              sharedHost && session?.ready && nav('Logs', 'diagnostics', 'button', 'aws', app.id),
+              registry.value?.apps.some(item => item.id === app.id && !item.error)
+                && button('Deployment', () => openRecord(app.id, 'deployment', 'aws')),
+              !sharedReview && !app.unpublished && button('Unpublish', () => runOperation('unpublish', { id: app.id },
                 ['Unpublish production release', 'This removes future selections and closes visitor access. An active session must be stopped separately.', app.id]),
               undefined, !connected || busy || appBusy(app.id)))];
         })),
-    actions(button('Request production shutdown', () => runOperation('production-stop', {},
-      ['Shut down production', 'This ends the current shared production session. Check the active application before proceeding.', 'shutdown']),
+    actions(button(sharedReview ? 'Stop all applications' : sharedHost ? 'Stop all production applications' : 'Request production shutdown',
+      () => runOperation('production-stop', {},
+        [sharedReview ? 'Stop all applications' : 'Shut down production', 'This ends all active sessions after cleanup.', 'shutdown']),
       undefined, !available || busy || lease?.phase === 'idle' && host === 'stopped' || lease?.phase === 'stopping')),
     connected && !production.configured && paragraph(production.controlError ?? 'Launcher control is unavailable.'),
-    connected && paragraph('Catalog reads and the signed launcher have separate permissions. Publication and unpublishing require their own write grants.'),
-    lease && lease.phase !== 'idle' && paragraph('The shared production host has a ' + lease.phase + ' lease.'));
+    !sharedReview && connected && paragraph('Catalog reads and the signed launcher have separate permissions. Publication and unpublishing require their own write grants.'));
 }
 
 function awsApplications() {
+  if (sharedReview) return [section('Shared applications', 'Start, stop, and restart each local container independently.'), productionApps()];
   return [section('AWS applications', 'Published releases, public URLs, and production lifecycle controls.',
     actions(nav('Deploy a release', 'deployment', 'button primary'))), productionApps()];
 }
@@ -895,7 +942,7 @@ const diagnosticHints = {
   stopping: 'Wait for the runtime to finish shutting down before starting it again.',
 };
 
-function logViewer(id) {
+function logViewer(id, production = false) {
   const filter = el('input', { type: 'search', autocomplete: 'off', placeholder: 'Filter log lines' });
   const live = el('input', { type: 'checkbox' });
   const output = el('pre', { class: 'log-output', tabindex: '0', 'aria-label': 'Application log lines' });
@@ -910,7 +957,7 @@ function logViewer(id) {
     } catch { status.textContent = 'Clipboard unavailable. Select and copy the lines manually.'; }
   }, undefined, true);
   const refreshLogs = button('Refresh logs', () => read());
-  const viewer = panel('Application logs',
+  const viewer = panel(production ? 'Production logs for ' + id : 'Application logs',
     el('div', { class: 'fields' }, el('label', {}, 'Filter logs', filter), el('label', {}, live, 'Live updates')),
     actions(refreshLogs, copy), status, output);
   function draw() {
@@ -925,15 +972,16 @@ function logViewer(id) {
     pending = refreshLogs.disabled = true;
     if (!background) status.textContent = 'Reading logs…';
     try {
-      const record = await api('apps/' + id);
+      const record = production ? undefined : await api('apps/' + id);
       if (session !== csrf || !viewer.isConnected) return;
-      const result = await api('operation', { operation: 'logs', ...recordOptions(record) });
+      const result = await api('operation', production ? { operation: 'production-logs', id }
+        : { operation: 'logs', ...recordOptions(record) });
       if (session !== csrf || !viewer.isConnected) return;
       const detail = result.detail?.trim();
       text = detail && !/^No .*logs\.?$/.test(detail) ? detail : '';
       draw();
       status.className = 'muted';
-      status.textContent = text ? 'Updated ' + time(Date.now()) : 'No local log lines available for this run.';
+      status.textContent = text ? 'Updated ' + time(Date.now()) : 'No log lines available for this run.';
     } catch (error) {
       status.className = 'error-text';
       status.textContent = error.message;
@@ -949,6 +997,7 @@ function logViewer(id) {
       else if (!document.hidden) void read(true);
     }, 4000);
   });
+  if (production) setTimeout(() => void read(), 0);
   return viewer;
 }
 
@@ -1048,17 +1097,19 @@ function diagnostics() {
 }
 
 function awsDiagnostics() {
-  return [section('AWS diagnostics', 'Check connection, host state, and access to the production catalog and lease.'),
+  const id = routeItem();
+  const session = productionStatus.value?.lease?.value?.applications?.find(app => app.project === id);
+  return [section(sharedReview ? 'Shared diagnostics' : 'AWS diagnostics', 'Check the connection, shared host, and application sessions.'),
     el('div', { class: 'stack' }, productionPanel(),
-      panel('Production troubleshooting',
-        paragraph('For a startup failure, check the approved image and health route. An authorized host operator can inspect the managed service journal. Docker application logs are disabled when a release declares secrets.'),
-        paragraph('Check the lease and host before repeating an unconfirmed request. The shared host accepts one lease at a time and the activation count resets at midnight UTC.'),
+      session?.ready && logViewer(id, true),
+      !sharedReview && panel('Production troubleshooting',
+        paragraph('For a startup failure, check the approved image, recorded stage, and health route. An authorized host operator can inspect the managed service journal. Releases with declared secrets use the journal’s lifecycle diagnostics.'),
         actions(nav('Open AWS Activity', 'activity'), nav('AWS settings', 'settings'))))];
 }
 
 function operationActivity() {
   const item = routeItem();
-  return [section(scope() === 'aws' ? 'AWS Activity' : 'Local Activity', 'Operation progress and recent results.'),
+  return [section(sharedReview ? 'Review activity' : scope() === 'aws' ? 'AWS Activity' : 'Local Activity', 'Operation progress and recent results.'),
     el('div', { class: 'stack' }, item && el('div', { 'data-operation': item }),
       panel('Recent operations', el('div', { 'data-activity': 'all' })))];
 }
@@ -1116,13 +1167,14 @@ const titles = { overview: 'Overview', applications: 'Applications', editor: 'Co
   environment: 'Environment', diagnostics: 'Diagnostics', activity: 'Activity', settings: 'Settings' };
 function locationParts() { return location.hash.slice(1).split('/'); }
 function scope() {
+  if (sharedReview) return 'aws';
   const [environment] = locationParts();
   return environment === 'aws' || environment === 'deployment' ? 'aws' : 'local';
 }
 function route() {
   const [first, second] = locationParts();
   const view = first === 'aws' || first === 'local' ? second : first;
-  return Object.hasOwn(pages[scope()], view) ? view : 'overview';
+  return Object.hasOwn(pages[scope()], view) && (!sharedReview || reviewViews.includes(view)) ? view : 'overview';
 }
 function routeItem() {
   const item = locationParts()[2];
@@ -1153,10 +1205,11 @@ function render() {
   const environment = scope();
   const version = ++viewVersion;
   const old = document.activeElement;
-  $('#sections').replaceChildren(...Object.keys(pages[environment]).map(name => el('a', {
+  $('#sections').replaceChildren(...(sharedReview ? reviewViews : Object.keys(pages[environment])).map(name => el('a', {
     href: routePath(name, environment), 'aria-current': name === view ? 'page' : undefined,
   }, environment === 'aws' && name === 'editor' ? 'Release contract' : titles[name])));
   for (const link of document.querySelectorAll('[data-environment]')) {
+    link.hidden = sharedReview;
     if (link.dataset.environment === environment) link.setAttribute('aria-current', 'true');
     else link.removeAttribute('aria-current');
   }
@@ -1187,6 +1240,24 @@ window.addEventListener('hashchange', () => {
   render();
   window.scrollTo(0, 0);
 });
+let reviewCheck = false;
+setInterval(async () => {
+  if (!sharedReview || !csrf || document.hidden || !['overview', 'applications'].includes(route())
+    || dialog.open || awsBusy() || reviewCheck) return;
+  const session = csrf;
+  reviewCheck = true;
+  try {
+    const result = await api('production');
+    if (session !== csrf) return;
+    const previous = productionStatus.value;
+    if (result.host?.value !== previous?.host?.value
+        || JSON.stringify(result.lease?.value) !== JSON.stringify(previous?.lease?.value)) {
+      productionStatus.value = result;
+      updateProduction();
+    }
+  } catch { /* An explicit refresh displays a connection error. */ }
+  finally { reviewCheck = false; }
+}, 2500);
 api('session').then(showShell).catch(error => {
   if ($('#login').hidden) showLogin(error.message);
 });

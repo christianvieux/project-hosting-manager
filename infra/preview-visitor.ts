@@ -4,6 +4,8 @@ import { createController, isLive, managedStartupUpdate, startupStages, type Lea
 import { createVisitor, projectStatus, redirect } from './runtime/public.ts';
 import { loadReleaseCatalog } from './runtime/releases.ts';
 import { json, type GatewayEvent } from './runtime/routing.ts';
+import { acknowledgeCleanup, appStore, createSharedController, defaultCapacity, projectLease, sessions,
+  type HostRow, type HostStore } from './runtime/shared-host.ts';
 
 const address = '127.0.0.1';
 const port = Number(process.argv[2] ?? '4173');
@@ -28,9 +30,75 @@ const hosts = new Map([
   ['failure.localhost', { project: 'chapterlist', scenario: 'failure' }],
   ['timeout.localhost', { project: 'recipe-app', scenario: 'timeout' }],
 ]);
+let sharedRow: HostRow | undefined;
+const sharedStore: HostStore = {
+  async read() { return sharedRow; },
+  async replace(previous, next) {
+    if (previous?.version !== sharedRow?.version) return false;
+    sharedRow = next;
+    return true;
+  },
+};
+let computeState = 'stopped';
+const sharedPreview = createSharedController(sharedStore, {
+  async state() { return computeState; },
+  async start() { computeState = 'running'; },
+  async stop() { computeState = 'stopped'; },
+}, { ...defaultCapacity, memoryMiB: 1408 });
+const staged = new Set<string>();
+const sweep = setInterval(async () => {
+  try {
+    await sharedPreview.sweep();
+    for (const [project, lease] of Object.entries(sessions(sharedRow))) {
+      if (lease.phase === 'stopping' && lease.activation) await acknowledgeCleanup(sharedStore, project, lease.activation);
+    }
+  } catch (error) { console.error(error); }
+}, 2500);
+sweep.unref();
+
+async function simulate(project: string, activation: Lease) {
+  const store = appStore(sharedStore, project);
+  for (const stage of [...startupStages, 'ready'] as const) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const previous = await store.read();
+    const next = managedStartupUpdate(previous, activation, Date.now(), stage);
+    if (next) await store.replace(previous, next);
+  }
+}
+
+const responseFor = (status: () => ReturnType<typeof projectStatus>, visitor: ReturnType<typeof createVisitor>, project: string) =>
+  async (event: GatewayEvent) => {
+    if (event.rawPath === '/app' && event.requestContext.http.method === 'GET') {
+      return status().state === 'online' ? {
+        statusCode: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        body: '<!doctype html><meta charset="utf-8"><title>PHM preview application</title>'
+          + '<h1>Preview application is ready</h1><p>Project: ' + project + '</p>',
+      } : redirect('/');
+    }
+    return visitor(event, project);
+  };
+
 const apps = new Map(await Promise.all([...hosts].map(async ([hostname, { project, scenario }]) => {
   const entry = catalog.get(project)!;
   const host = hostname + ':' + port;
+  if (scenario === 'start') {
+    const status = () => {
+      const lease = projectLease(sharedRow, project);
+      return projectStatus(project, entry, lease, isLive(lease, Date.now()));
+    };
+    const visitor = createVisitor(page, async () => status(), async () => entry, async release => {
+      const result = await sharedPreview.activate({ ...release,
+        resources: { memoryMiB: 192, outbound: project !== 'chapterlist', persistent: project === 'chapterlist' } });
+      const lease = projectLease(sharedRow, project);
+      if (result === 'accepted' && lease?.activation && lease.readyAt === undefined && !staged.has(lease.activation)) {
+        const activation = lease.activation;
+        staged.add(activation);
+        void simulate(project, lease).catch(console.error).finally(() => staged.delete(activation));
+      }
+      return result;
+    }, console.error, 'http://' + host);
+    return [host, responseFor(status, visitor, project)] as const;
+  }
   let hostState = 'stopped';
   let lease: Lease | undefined;
   let failedOnce = false;
@@ -78,16 +146,7 @@ const apps = new Map(await Promise.all([...hosts].map(async ([hostname, { projec
   const status = () => projectStatus(project, entry, lease, isLive(lease, clock()), clock());
   const visitor = createVisitor(page, async () => status(), async () => entry, controller.activate,
     error => console.error(error), 'http://' + host);
-  return [host, async (event: GatewayEvent) => {
-    if (event.rawPath === '/app' && event.requestContext.http.method === 'GET') {
-      return status().state === 'online' ? {
-        statusCode: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
-        body: '<!doctype html><meta charset="utf-8"><title>PHM preview application</title>'
-          + '<h1>Preview application is ready</h1><p>This fixture simulates EC2 and the application response.</p>',
-      } : redirect('/');
-    }
-    return visitor(event, project);
-  }] as const;
+  return [host, responseFor(status, visitor, project)] as const;
 })));
 
 createServer(async (request, response) => {
@@ -102,7 +161,7 @@ createServer(async (request, response) => {
   }) : json(404, { error: 'Use a local preview address.' });
   response.writeHead(result.statusCode, result.headers).end(result.body);
 }).listen(port, address, () => {
-  console.log('PHM visitor preview uses an in-memory lease and simulated EC2 and application responses.');
+  console.log('The three application hostnames share a simulated host. Other hostnames demonstrate individual lifecycle scenarios.');
   for (const hostname of hosts.keys()) {
     if (hostname !== 'localhost') console.log('http://' + hostname + ':' + port + '/');
   }

@@ -60,6 +60,32 @@ variable "enable_managed_catalog" {
   default = false
 }
 
+variable "enable_shared_host" {
+  type        = bool
+  default     = false
+  description = "Enable concurrent application sessions after installing the shared managed host and watchdog."
+}
+
+variable "host_instance_type" {
+  type        = string
+  default     = "t3.small"
+  description = "Instance type for the existing PHM host. Use t3.micro to roll back."
+  validation {
+    condition     = contains(["t3.micro", "t3.small"], var.host_instance_type)
+    error_message = "Choose t3.micro or t3.small."
+  }
+}
+
+variable "host_application_memory_mib" {
+  type        = number
+  default     = null
+  description = "Override the application memory budget. Defaults to 640 MiB on t3.micro or 1408 MiB on t3.small."
+  validation {
+    condition     = var.host_application_memory_mib == null ? true : var.host_application_memory_mib >= 352 && var.host_application_memory_mib <= 8192 && floor(var.host_application_memory_mib) == var.host_application_memory_mib
+    error_message = "Use a whole application memory budget from 352 to 8192 MiB."
+  }
+}
+
 variable "lambda_bundle_path" {
   type        = string
   default     = null
@@ -327,7 +353,7 @@ data "aws_ami" "host" {
 
 resource "aws_instance" "host" {
   ami                                  = data.aws_ami.host.id
-  instance_type                        = "t3.micro"
+  instance_type                        = var.host_instance_type
   subnet_id                            = aws_subnet.host.id
   private_ip                           = local.private_ip
   associate_public_ip_address          = true

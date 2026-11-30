@@ -8,11 +8,18 @@ npm run console
 ```
 
 Initialize the password once per workspace. Type it twice at the hidden
-terminal prompts, then open [http://phm.localhost:4427/](http://phm.localhost:4427/).
-Use the exact URL in a browser on the same computer. `PHM_CONSOLE_PORT` changes
+terminal prompts, then open [http://127.0.0.1:4427/](http://127.0.0.1:4427/).
+Use the exact URL in a browser on the same computer. The
+`phm.localhost` hostname also works when the browser resolves it to IPv4
+loopback. `PHM_CONSOLE_PORT` changes
 the port. The Console uses this checkout's ignored `workspace/` by default.
 To choose another workspace, set `PHM_HOME` to an absolute path before
 initialization and use the same value at launch.
+
+Run the Console in the foreground and use Ctrl+C to stop it. If the port
+is occupied, identify its owner with `ss -ltnp 'sport = :4427'` before
+starting another process. In WSL, open the numeric loopback URL in the
+Windows browser using WSL's localhost relay.
 
 The console binds to IPv4 loopback. One password grants operator access
 to the selected workspace and the configured AWS identity. Sessions use
@@ -145,11 +152,13 @@ only to the exact configured launcher origin.
    workspace-relative archive path and confirm publication. Enable visitor
    access only for intentionally public releases. The operator needs to add
    or confirm the project's DNS record separately.
-4. Use **AWS → Applications** to check the published fingerprint and URL, activate,
-   and request shutdown. Use **Overview** to verify availability, the
-   active lease, and shutdown deadlines. Confirm manual unpublication
-   separately. It removes future selection and visitor access, while the
-   existing lease follows its own lifecycle.
+4. Use **AWS → Applications** to check the published fingerprint, URL,
+   readiness, and session deadline. In shared mode each row has its own
+   activation, shutdown, restart, and available logs. Restart selects the
+   currently published release. **Overview** shows available host capacity
+   and the latest EC2 CPU credit balance when the selected profile can read
+   CloudWatch. Unpublication removes visitor access and future selections.
+   Stop an existing session from its application row.
 
 The [terminal walkthrough](operations.md#publish-a-managed-application)
 covers the Docker export, local smoke test, and AWS sequence.

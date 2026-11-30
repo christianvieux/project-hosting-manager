@@ -10,7 +10,7 @@ import type { DockerCommand } from '../../src/docker.ts';
 import { openContainerNetwork } from './container-network.ts';
 import { networkResolver } from './network-policy.ts';
 
-const name = 'phm-managed-network';
+const name = (project?: string) => 'phm-managed-network' + (project ? '-' + project : '');
 const label = 'io.phm.runtime=network';
 const relay = fileURLToPath(new URL('./network-relay.ts', import.meta.url));
 
@@ -22,8 +22,8 @@ export async function writeOutboundResolver(work: string) {
   return path;
 }
 
-export async function cleanupOutbound(docker: DockerCommand) {
-  const id = (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + name + '$',
+export async function cleanupOutbound(docker: DockerCommand, project?: string) {
+  const id = (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + name(project) + '$',
     '--filter', 'label=' + label])).trim();
   if (id) await docker(['container', 'rm', '--force', id]);
 }
@@ -45,13 +45,13 @@ async function publicHostAddress(signal: AbortSignal) {
 }
 
 export async function prepareOutbound(docker: DockerCommand, image: string, work: string,
-  policy: Extract<NetworkPolicy, { mode: 'outbound' }>, signal: AbortSignal, hostAddress = publicHostAddress) {
+  policy: Extract<NetworkPolicy, { mode: 'outbound' }>, signal: AbortSignal, hostAddress = publicHostAddress, project?: string) {
   const own = new Set(Object.values(networkInterfaces()).flatMap(addresses => addresses?.map(info => info.address) ?? []));
   const publicIp = await hostAddress(signal);
   if (publicIp) own.add(publicIp);
   const resolver = networkResolver(policy, undefined, own);
   const initial = await resolver.resolve();
-  const id = (await docker(['container', 'run', '--detach', '--rm', '--name', name, '--label', label, '--network', 'none',
+  const id = (await docker(['container', 'run', '--detach', '--rm', '--name', name(project), '--label', label, '--network', 'none',
     '--pull', 'never', '--read-only', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--pids-limit', '16', '--memory', '48m', '--cpus', '0.1', '--no-healthcheck', '--log-driver', 'none',
     '--mount', 'type=bind,source=' + process.execPath + ',target=/phm-node,readonly',

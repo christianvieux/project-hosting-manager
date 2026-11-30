@@ -57,11 +57,13 @@ async function productionClient() {
 }
 
 async function execute(command: string, id: string | undefined, extra: string[]) {
-  if ((command === 'activate' && id || ['production-status', 'production-stop'].includes(command) && !id)
+  if ((['activate', 'production-restart', 'production-logs'].includes(command) && id
+    || command === 'production-stop' || command === 'production-status' && !id)
       && !extra.length) {
     const aws = await productionClient();
     if (command === 'production-status') console.log(JSON.stringify(await aws.status(), null, 2));
-    else console.log(await aws.control(command === 'activate' ? 'start' : 'stop', id));
+    else console.log(await aws.control(command === 'activate' ? 'start'
+      : command === 'production-restart' ? 'restart' : command === 'production-logs' ? 'logs' : 'stop', id));
     return;
   }
   if (command === 'secret-put' && id && extra[0] && (extra.length === 1 || extra.length === 2 && extra[1] === '--replace')) {
@@ -135,12 +137,13 @@ async function execute(command: string, id: string | undefined, extra: string[])
     if (record && ['build', 'start', 'status', 'doctor', 'stop', 'logs', 'cleanup'].includes(command)
         && (record.contract.runtime.driver || command !== 'build')) {
       const op = command as Parameters<typeof portable>[1];
-      console.log(id + ' ' + await portable(record, op));
+      const { localSettings } = await import('./console/apps.ts');
+      console.log(id + ' ' + await portable(record, op, { settings: await localSettings(record.contract) }));
       return;
     }
   }
   if (!id || extra.length || !['build', 'start', 'status', 'stop', 'run'].includes(command)) {
-    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm unregister <id> --confirm <id> | phm publish <id> <archive> [--public] | phm unpublish <id> | phm activate <id> | phm production-status | phm production-stop | phm secret-put <id> <name> [--replace] | phm s3-contract <sha256>');
+    throw new Error('Usage: phm list | phm build|start|status|stop|logs|doctor|inspect|cleanup|validate|approve|artifact <id> | phm register <file> [--replace] | phm unregister <id> --confirm <id> | phm publish <id> <archive> [--public] | phm unpublish <id> | phm activate <id> | phm production-status | phm production-stop [id] | phm production-restart <id> | phm production-logs <id> | phm secret-put <id> <name> [--replace] | phm s3-contract <sha256>');
   }
   const projects = await loadProjects().catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' && !process.env.PHM_PROJECTS_DIR) return [];

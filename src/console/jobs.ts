@@ -13,8 +13,8 @@ type Job = {
   detail?: string;
 };
 
-export async function createJobs() {
-  const path = await workspacePath('state/console/operations.json');
+export async function createJobs(review = false) {
+  const path = await workspacePath(review ? 'state/console/review-operations.json' : 'state/console/operations.json');
   const jobs: Job[] = JSON.parse(await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return '[]';
     throw error;
