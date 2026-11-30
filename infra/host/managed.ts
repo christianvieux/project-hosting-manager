@@ -253,7 +253,9 @@ async function runActivation(lease: Lease, initial: HostRow, docker: DockerComma
     const host = process.env.PHM_PUBLIC_HOST ?? '';
     const address = process.env.PHM_PRIVATE_IP!;
     removeOrigin = origins.register(release, host, bridge.socket, lease.activation,
-      async () => live && sameLease() && (outbound?.alive() ?? true) && await readiness() === 'ready');
+      async () => live && sameLease() && (outbound?.alive() ?? true) && await readiness() === 'ready',
+      secrets.value.mount ? undefined : async () => sameLease()
+        ? (await docker(['container', 'logs', '--tail', '60', id])).slice(-8192) : undefined);
     live = true;
     const response = await measured('origin_health', forward({
       requestContext: { domainName: host, http: { method: 'GET' } }, rawPath: '/__ready',

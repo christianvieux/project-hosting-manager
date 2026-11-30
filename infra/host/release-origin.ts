@@ -4,7 +4,7 @@ import { activationIdentity, releaseIdentity, type Release } from '../runtime/re
 import { appHostHeader, bodyLimit, forward, releaseHeader } from '../runtime/routing.ts';
 
 export function releaseOrigin(release: Release, publicHost: string, backend: number | string,
-  activation?: string, ready?: () => Promise<boolean>) {
+  activation?: string, ready?: () => Promise<boolean>, logs?: () => Promise<string | undefined>) {
   const releaseId = releaseIdentity(release.project, release.archiveSha256);
   const identity = activation === undefined ? releaseId : activationIdentity(releaseId, activation);
   const host = URL.parse(`https://${publicHost}`);
@@ -29,6 +29,12 @@ export function releaseOrigin(release: Release, publicHost: string, backend: num
     }
     res.setHeader(releaseHeader, identity);
     const [rawPath, query = ''] = req.url.split(/\?(.*)/s, 2);
+    if (rawPath === '/__logs') {
+      const detail = req.method === 'GET' && visitorHost === undefined ? await logs?.().catch(() => undefined) : undefined;
+      res.writeHead(detail === undefined ? 409 : 200, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
+        .end(detail);
+      return;
+    }
     if (rawPath === '/__ready' && ready) {
       const healthy = await ready().catch(() => false);
       res.writeHead(healthy ? 200 : 503, { 'cache-control': 'no-store' }).end();

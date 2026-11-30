@@ -6,6 +6,7 @@ import { readRuntimeRow } from './publication.ts';
 import { lifecycleDeadline } from './lifecycle.ts';
 import { bootLimit, isLive, leaseLimits, type Lease } from '../infra/runtime/lease.ts';
 import { catalogKey, legacyProject, loadReleaseCatalog } from '../infra/runtime/releases.ts';
+import { availableCapacity, sessions, shared, type HostRow } from '../infra/runtime/shared-host.ts';
 export type ProductionSettings = {
   profile: string; table: string; instance: string; launcher: string; projectDomain: string;
 };
@@ -40,9 +41,7 @@ export async function checkedAws(args: string[]) {
   }
 }
 
-function viewLease(raw: string | undefined, now: number) {
-  if (raw === undefined) return { phase: 'idle', ready: false };
-  const lease: Lease = JSON.parse(raw);
+function viewLease(lease: Lease, now: number) {
   if (!['idle', 'active', 'stopping'].includes(lease.phase) || !Number.isSafeInteger(lease.day)
       || !Number.isSafeInteger(lease.starts) || lease.starts < 0) throw new Error('Invalid lease.');
   const timestamps = [lease.startedAt, lease.lastActivity, lease.releaseAfter];
@@ -65,7 +64,20 @@ function viewLease(raw: string | undefined, now: number) {
   };
 }
 
+function viewHost(raw: string | undefined, now: number) {
+  if (raw === undefined) return { phase: 'idle', ready: false };
+  const row: HostRow = JSON.parse(raw);
+  if (!shared(row)) return viewLease(row, now);
+  const applications = Object.entries(row.apps).map(([id, app]) => {
+    if (!idPattern.test(id)) throw new Error('Invalid application session.');
+    return { ...viewLease(app, now), project: id, restart: Boolean(app.restart) };
+  }).sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity) || a.project.localeCompare(b.project));
+  return { phase: row.phase, ready: applications.some(app => app.ready), applications,
+    capacity: { total: row.capacity, available: availableCapacity(row) }, starts: row.starts };
+}
+
 export function production(settings: ProductionSettings, trustedLauncher: string, run = checkedAws, request = fetch) {
+  let creditCheck: { checkedAt: number; result: Promise<{ balance: number; at: number } | undefined> } | undefined;
   const activationFile = process.env.PHM_ACTIVATION_TOKEN_FILE;
   async function activationToken() {
     if (!activationFile || !trustedLauncher) throw new OperationError(400,
@@ -110,9 +122,29 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       throw new OperationError(409, 'Unpublish this application in AWS before removing its local registration.');
     }
     const { item } = await readRuntimeRow('host', invoke);
-    if (viewLease(item?.lease.S, Date.now()).project === id) {
+    const row: HostRow | undefined = item ? JSON.parse(item.lease.S) : undefined;
+    if (Object.entries(sessions(row)).some(([project, app]) => project === id && app.phase !== 'idle')) {
       throw new OperationError(409, 'Stop the production session and wait for its lease to clear before removal.');
     }
+  }
+
+  function creditBalance(now: number) {
+    if (creditCheck && now - creditCheck.checkedAt < 60_000) return creditCheck.result;
+    const result = invoke(['cloudwatch', 'get-metric-statistics', '--namespace', 'AWS/EC2', '--metric-name', 'CPUCreditBalance',
+      '--dimensions', 'Name=InstanceId,Value=' + settings.instance, '--statistics', 'Average', '--period', '300',
+      '--start-time', new Date(now - 15 * 60_000).toISOString(), '--end-time', new Date(now).toISOString()])
+      .then(value => {
+        const points: { balance: number; at: number }[] = Array.isArray(value?.Datapoints)
+          ? value.Datapoints.flatMap((point: { Average?: number; Timestamp?: string }) => {
+            const at = Date.parse(point?.Timestamp ?? '');
+            const balance = point?.Average;
+            return typeof balance === 'number' && Number.isFinite(balance) && balance >= 0 && Number.isFinite(at)
+              ? [{ balance, at }] : [];
+          }) : [];
+        return points.sort((a, b) => b.at - a.at)[0];
+      }).catch(() => undefined);
+    creditCheck = { checkedAt: now, result };
+    return result;
   }
 
   async function status() {
@@ -127,7 +159,7 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       settings.table ? read(catalogEntries) : setting('lease table'),
       settings.table ? read(async () => {
         const { item } = await readRuntimeRow('host', invoke);
-        return viewLease(item?.lease.S, Date.now());
+        return viewHost(item?.lease.S, Date.now());
       }) : setting('lease table'),
       settings.instance ? read(async () => {
         const value = await invoke(['ec2', 'describe-instances', '--instance-ids', settings.instance]);
@@ -137,24 +169,40 @@ export function production(settings: ProductionSettings, trustedLauncher: string
       }) : setting('EC2 instance ID'),
       read(async () => { await activationToken(); return true; }),
     ]);
-    return { checkedAt, connection, catalog, lease, host, configured: Boolean(controlAccess.value),
+    const credits = 'value' in host && host.value === 'running' ? await creditBalance(checkedAt) : undefined;
+    return { checkedAt, connection, catalog, lease, host, credits, configured: Boolean(controlAccess.value),
       controlError: controlAccess.error, launcher: settings.launcher };
   }
-  async function control(operation: 'start' | 'stop', id?: string) {
+  async function control(operation: 'start' | 'stop' | 'restart' | 'logs', id?: string) {
     await identity();
-    if (operation === 'start' && (!id || !idPattern.test(id))) throw new OperationError(400, 'Choose a valid application ID.');
+    if (operation !== 'stop' && !id || id !== undefined && !idPattern.test(id)) {
+      throw new OperationError(400, 'Choose a valid application ID.');
+    }
     const token = await activationToken();
     const origin = launcherOrigin(trustedLauncher);
-    const response = await request(origin + '/__phm/' + operation, {
+    if (operation === 'restart' || operation === 'stop' && id || operation === 'logs') {
+      const { item } = await readRuntimeRow('host', invoke);
+      if (!shared(item ? JSON.parse(item.lease.S) : undefined)) {
+        throw new OperationError(409, 'Application-scoped operations require the shared production runtime.');
+      }
+    }
+    const response = await request(origin + '/__phm/' + (operation === 'restart' ? 'start' : operation), {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
-      headers: { origin, 'x-phm-activation': token, ...(id && { 'x-phm-project': id }) },
+      headers: { origin, 'x-phm-activation': token, ...(id && { 'x-phm-project': id }),
+        ...(operation === 'restart' && { 'x-phm-restart': '1' }) },
     }).catch(() => { throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.'); });
-    await response.body?.cancel().catch(() => {});
+    if (operation === 'logs' && response.ok) return (await response.text()).slice(-8192);
+    const outcome = response.status === 409 ? await response.json().catch(() => undefined) : undefined;
+    if (response.status !== 409) await response.body?.cancel().catch(() => {});
     if (response.status === 429) throw new OperationError(429,
       'The launcher is throttling requests. Wait briefly and check production status before retrying.');
+    if (operation === 'logs' && response.status === 409) throw new OperationError(409,
+      'Application output is unavailable. Check the recorded startup stage or the managed host journal.');
     if (response.status === 202) return operation === 'start' ? 'Activation accepted. Refresh production to check readiness.'
-      : 'Shutdown accepted. Refresh production to confirm the host stopped.';
-    if (response.status === 409) throw new OperationError(409, 'The production host is busy. Check the active lease.');
+      : operation === 'restart' ? 'Restart accepted. The selected release starts after cleanup.'
+        : id ? 'Application shutdown accepted.' : 'Shutdown requested for all production sessions.';
+    if (response.status === 409) throw new OperationError(409, outcome?.state === 'capacity'
+      ? 'The shared host has insufficient capacity for this release.' : 'The application or shared host is busy. Check production status.');
     if (response.status === 403) throw new OperationError(403, 'The launcher denied the activation token. Check the configured file and launcher.');
     if (response.status === 404) throw new OperationError(404, 'The launcher could not find this published application.');
     throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.');

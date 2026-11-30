@@ -181,6 +181,12 @@ npm run phm -- production-stop
 npm run phm -- production-status
 ```
 
+In shared mode, use `production-stop <id>` to stop one application,
+`production-restart <id>` to start its currently published release after
+cleanup, and `production-logs <id>` to read available output for a ready
+application. Releases declaring secrets use startup diagnostics in the
+managed journal. The Console exposes the same controls.
+
 Shutdown is asynchronous. With shared mode enabled, an unscoped shutdown
 requests cleanup for all sessions. Wait for EC2 to stop after cleanup.
 If the profile lacks state access, use the existing launcher and a

@@ -450,3 +450,75 @@ test('local lifecycle evidence is private and tied to the exact Docker launch', 
     state: 'failed', detail: 'The startup operation ended before its driver finished.',
   });
 });
+
+test('production Console reports shared applications and scopes lifecycle requests', async t => {
+  const { production } = await import('../src/production.ts');
+  const home = await mkdtemp(join(tmpdir(), 'phm-console-shared-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'activation');
+  const previousTable = process.env.PHM_LEASE_TABLE;
+  const previousToken = process.env.PHM_ACTIVATION_TOKEN_FILE;
+  process.env.PHM_LEASE_TABLE = 'mock-lease';
+  process.env.PHM_ACTIVATION_TOKEN_FILE = file;
+  t.after(() => {
+    if (previousTable === undefined) delete process.env.PHM_LEASE_TABLE;
+    else process.env.PHM_LEASE_TABLE = previousTable;
+    if (previousToken === undefined) delete process.env.PHM_ACTIVATION_TOKEN_FILE;
+    else process.env.PHM_ACTIVATION_TOKEN_FILE = previousToken;
+  });
+  await writeFile(file, '5'.repeat(64), { mode: 0o600 });
+  const now = Date.now();
+  const app = (project: string) => ({ version: project, phase: 'active', day: 1, starts: 2, startedAt: now,
+    release: { project, archiveSha256: 'a'.repeat(64), contractSha256: 'c'.repeat(64),
+      resources: { memoryMiB: 64, outbound: false, persistent: false } } });
+  const row = { schema: 2, version: 'host', phase: 'active', day: 1, starts: 2,
+    capacity: { memoryMiB: 640, cpuMillis: 1900, storageMiB: 3072 },
+    apps: { first: { ...app('first'), readyAt: now, lastActivity: now }, second: app('second') } };
+  let saved: object = row;
+  let creditReads = 0;
+  async function aws(args: string[]) {
+    if (args[0] === 'sts') return { Account: 'fixture', Arn: 'fixture' };
+    if (args[0] === 'ec2') return { Reservations: [{ Instances: [{ State: { Name: 'running' } }] }] };
+    if (args[0] === 'cloudwatch') {
+      creditReads++;
+      assert.ok(args.includes('CPUCreditBalance'));
+      return { Datapoints: [{ Average: 2, Timestamp: new Date(now - 300_000).toISOString() },
+        { Average: 0.125, Timestamp: new Date(now).toISOString() }] };
+    }
+    const key = JSON.parse(args[args.indexOf('--key') + 1]).pk.S;
+    return key === 'host' ? { Item: { lease: { S: JSON.stringify(saved) } } } : {};
+  }
+  const requests: [string, string | null, string | null][] = [];
+  const launcher: typeof fetch = async (url, options) => {
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('x-phm-activation'), '5'.repeat(64));
+    assert.equal(headers.get('origin'), 'https://demo.example.com');
+    requests.push([String(url), headers.get('x-phm-project'), headers.get('x-phm-restart')]);
+    if (headers.get('x-phm-project') === 'full') return new Response('{"state":"capacity"}', { status: 409 });
+    if (String(url).endsWith('/logs')) return new Response('fixture stdout');
+    return new Response('{"state":"accepted"}', { status: 202 });
+  };
+  const client = production({ profile: 'operator', table: 'mock-lease', instance: 'i-123',
+    launcher: 'https://demo.example.com', projectDomain: 'projects.example.com' }, 'https://demo.example.com', aws, launcher);
+  const result = await client.status();
+  const lease = result.lease && 'value' in result.lease ? result.lease.value : undefined;
+  assert.ok(lease && 'applications' in lease);
+  assert.deepEqual(lease.applications.map(entry => [entry.project, entry.ready]), [['first', true], ['second', false]]);
+  assert.deepEqual(lease.capacity.available, { memoryMiB: 464, cpuMillis: 800, storageMiB: 1536 });
+  assert.deepEqual(result.credits, { balance: 0.125, at: now });
+  await client.status();
+  assert.equal(creditReads, 1);
+  await assert.rejects(client.assertUnpublished('second'), /Stop the production session/);
+  await assert.rejects(client.control('start', 'full'), /insufficient capacity/);
+  await client.control('stop', 'first');
+  await client.control('restart', 'second');
+  assert.equal(await client.control('logs', 'first'), 'fixture stdout');
+  assert.deepEqual(requests.slice(1), [
+    ['https://demo.example.com/__phm/stop', 'first', null],
+    ['https://demo.example.com/__phm/start', 'second', '1'],
+    ['https://demo.example.com/__phm/logs', 'first', null],
+  ]);
+  saved = app('first');
+  await assert.rejects(client.control('stop', 'second'), /require the shared production runtime/);
+  assert.equal(requests.length, 4);
+});

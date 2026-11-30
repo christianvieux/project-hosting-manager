@@ -81,7 +81,7 @@ export async function forward(
   socketPath?: string,
 ): Promise<GatewayResponse> {
   const path = event.rawPath;
-  if (path !== '/__ready' && !appPath(path)) return json(404, { error: 'not found' });
+  if (path !== '/__ready' && !(path === '/__logs' && scope) && !appPath(path)) return json(404, { error: 'not found' });
   const body = Buffer.from(event.body ?? '', event.isBase64Encoded ? 'base64' : 'utf8');
   if (body.length > bodyLimit) return json(413, { error: 'request too large' });
   const headers = filterHeaders(event.headers ?? {});

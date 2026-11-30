@@ -145,11 +145,13 @@ only to the exact configured launcher origin.
    workspace-relative archive path and confirm publication. Enable visitor
    access only for intentionally public releases. The operator needs to add
    or confirm the project's DNS record separately.
-4. Use **AWS → Applications** to check the published fingerprint and URL, activate,
-   and request shutdown. Use **Overview** to verify availability, the
-   active lease, and shutdown deadlines. Confirm manual unpublication
-   separately. It removes future selection and visitor access, while the
-   existing lease follows its own lifecycle.
+4. Use **AWS → Applications** to check the published fingerprint, URL,
+   readiness, and session deadline. In shared mode each row has its own
+   activation, shutdown, restart, and available logs. Restart selects the
+   currently published release. **Overview** shows available host capacity
+   and the latest EC2 CPU credit balance when the selected profile can read
+   CloudWatch. Unpublication removes visitor access and future selections.
+   Stop an existing session from its application row.
 
 The [terminal walkthrough](operations.md#publish-a-managed-application)
 covers the Docker export, local smoke test, and AWS sequence.

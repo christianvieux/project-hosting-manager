@@ -191,17 +191,17 @@ test('one private listener serves both activations and removes only the scoped r
   const operator = 'launcher.example.test';
   const one = '11111111-1111-4111-8111-111111111111';
   const two = '22222222-2222-4222-8222-222222222222';
-  const remove = origin.register(first, operator, backends[0], one);
+  const remove = origin.register(first, operator, backends[0], one, undefined, async () => 'recipes only');
   origin.register(second, operator, backends[1], two);
   origin.server.listen(0, '127.0.0.1');
   t.after(() => origin.server.close());
   await once(origin.server, 'listening');
   const address = origin.server.address();
   assert.ok(address && typeof address !== 'string');
-  function get(release: Release, id: string, visitor = release.project) {
+  function get(release: Release, id: string, visitor: string | null = release.project, path = '/app') {
     return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
-      request({ host: '127.0.0.1', port: (address as { port: number }).port, path: '/app', headers: {
-        host: operator, 'x-phm-app-host': visitor + '.projects.example.test',
+      request({ host: '127.0.0.1', port: (address as { port: number }).port, path, headers: {
+        host: operator, ...(visitor && { 'x-phm-app-host': visitor + '.projects.example.test' }),
         [releaseHeader]: activationIdentity(releaseIdentity(release.project, release.archiveSha256), id),
       } }, res => {
         let body = '';
@@ -216,6 +216,9 @@ test('one private listener serves both activations and removes only the scoped r
     { status: 200, body: 'recipes recipes.projects.example.test' },
     { status: 200, body: 'quotefolio quotefolio.projects.example.test' },
   ]);
+  assert.deepEqual(await get(first, one, null, '/__logs'), { status: 200, body: 'recipes only' });
+  assert.equal((await get(first, one, first.project, '/__logs')).status, 409);
+  assert.equal((await get(second, two, null, '/__logs')).status, 409);
   assert.equal((await get(first, one, second.project)).status, 503);
   remove();
   assert.equal((await get(first, one)).status, 503);

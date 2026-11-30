@@ -206,10 +206,21 @@ export async function proxy(event) {
   if (!scheduled && !project && event.requestContext?.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
   if (project && event.rawPath === '/__phm/status') return json(404, { error: 'not found' });
   const status = !scheduled && event.rawPath === '/__phm/status' && event.requestContext.http.method === 'GET';
+  const logs = !scheduled && event.rawPath === '/__phm/logs';
+  if (logs && (!sharedEnabled || project || !authorized(event, PROJECT_HOST, ACTIVATE_HASH))) {
+    return json(403, { code: 'ACTIVATION_DENIED', error: 'activation denied' });
+  }
+  const logProject = logs ? event.headers?.['x-phm-project'] : undefined;
+  if (logs && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(logProject ?? '')) {
+    return json(404, { error: 'application unavailable' });
+  }
   try {
     const row = await store.read();
-    const selected = project ?? (status && new URLSearchParams(event.rawQueryString).get('project') || undefined);
+    const selected = project ?? logProject ?? (status && new URLSearchParams(event.rawQueryString).get('project') || undefined);
     const lease = projectLease(row, selected);
+    if (logs && (!shared(row) || !isLive(lease, Date.now()) || lease.lastActivity === undefined)) {
+      return json(409, { error: 'application output unavailable' });
+    }
     if (project) {
       const entry = (await currentCatalog()).get(project);
       const result = describeProject(project, entry, row);
@@ -240,6 +251,13 @@ export async function proxy(event) {
     const port = target.release?.contractSha256 ? managedOriginPort : 8080;
     const sessionProject = project ?? lease.release?.project;
     const app = shared(row) ? appStore(store, sessionProject) : store;
+    if (logs) {
+      const result = await forward({
+        requestContext: { domainName: PROJECT_HOST, http: { method: 'GET' } }, rawPath: '/__logs',
+      }, PRIVATE_IP, port, undefined, origin);
+      return isSameActivation(await app.read(), lease, Date.now())
+        ? result : json(409, { error: 'application output unavailable' });
+    }
     if (scheduled || status) {
       let reason = 'unexpected_http_status';
       const response = await forward({

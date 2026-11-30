@@ -86,7 +86,7 @@ resource "aws_lambda_function" "phm" {
       each.key == "proxy" ? { PRIVATE_IP = local.private_ip } : { INSTANCE = aws_instance.host.id },
       each.key == "sweep" ? { PROXY_FUNCTION = local.proxy_arn } : {},
       var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(var.host_application_memory_mib) } : {},
-      each.key == "control" ? { ACTIVATE_HASH = var.activation_hash } : {},
+      each.key == "control" || (each.key == "proxy" && var.enable_shared_host) ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
     each.key == "control" && var.enable_public_projects && var.project_status_origin != null ? { PHM_PORTFOLIO_ORIGIN = var.project_status_origin } : {})
@@ -177,7 +177,7 @@ resource "aws_apigatewayv2_stage" "phm" {
   }
   dynamic "route_settings" {
     for_each = { for key, integration in local.routes : key => startswith(key, "POST /__phm/")
-    if startswith(key, "POST /__phm/") || startswith(key, "ANY /app") }
+    if(startswith(key, "POST /__phm/") && key != "POST /__phm/logs") || startswith(key, "ANY /app") }
     content {
       route_key              = route_settings.key
       throttling_burst_limit = route_settings.value ? 1 : 10
@@ -198,17 +198,17 @@ resource "aws_apigatewayv2_integration" "phm" {
 
 locals {
   routes = merge({
-    "GET /"             = "control"
-    "POST /__phm/start" = "control"
-    "POST /__phm/stop"  = "control"
-    "GET /__phm/status" = "proxy"
-    "ANY /app"          = "proxy"
-    "ANY /app/{proxy+}" = "proxy"
-    }, var.enable_public_projects ? {
-    "POST /__phm/launch"       = "control"
-    "GET /__phm/project"       = "control"
-    "GET /favicon.ico"         = "control"
-    "GET /__phm/projects/{id}" = "control"
+    "GET /"                                          = "control"
+    "POST /__phm/start"                              = "control"
+    "POST /__phm/stop"                               = "control"
+    "GET /__phm/status"                              = "proxy"
+    "ANY /app"                                       = "proxy"
+    "ANY /app/{proxy+}"                              = "proxy"
+    }, var.enable_shared_host ? { "POST /__phm/logs" = "proxy" } : {}, var.enable_public_projects ? {
+    "POST /__phm/launch"                             = "control"
+    "GET /__phm/project"                             = "control"
+    "GET /favicon.ico"                               = "control"
+    "GET /__phm/projects/{id}"                       = "control"
   } : {})
 }
 

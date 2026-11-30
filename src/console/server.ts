@@ -168,8 +168,11 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
     if (path === '/api/operation' && method === 'POST') {
       const body = await jsonBody(request);
       const operation = body.operation;
-      if (operation === 'production-stop' || operation === 'activate' || operation === 'unpublish') {
-        const id = operation === 'production-stop' ? undefined : applicationId(body.id);
+      if (operation === 'production-logs') {
+        return send(response, { detail: await aws.control('logs', applicationId(body.id)) });
+      }
+      if (operation === 'production-stop' || operation === 'production-restart' || operation === 'activate' || operation === 'unpublish') {
+        const id = operation === 'production-stop' && body.id === undefined ? undefined : applicationId(body.id);
         confirm(body.confirmation, id ?? 'shutdown');
         const work = async () => {
           if (operation === 'unpublish') {
@@ -178,9 +181,10 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
             return removed ? 'Production catalog updated. An existing lease must be stopped separately.'
               : 'The application was already absent from the production catalog.';
           }
-          return aws.control(operation === 'activate' ? 'start' : 'stop', id);
+          return aws.control(operation === 'activate' ? 'start' : operation === 'production-restart' ? 'restart' : 'stop', id);
         };
-        return send(response, await jobs.start(['production', ...(id ? [id] : [])], operation, id, work), 202);
+        const keys = id && operation !== 'unpublish' ? [id] : ['production', ...(id ? [id] : [])];
+        return send(response, await jobs.start(keys, operation, id, work), 202);
       }
       const id = applicationId(body.id);
       input(typeof body.fingerprint === 'string', 'Reopen the saved contract to select its reviewed fingerprint.');
