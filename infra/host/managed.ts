@@ -28,6 +28,16 @@ import { verifyProductionArchive } from './production-archive.ts';
 const containerName = (project?: string) => 'phm-managed' + (project ? '-app-' + project : '');
 const label = 'io.phm.runtime=managed';
 const tagPattern = /^phm-managed\/[a-z0-9-]+:[a-f0-9]{40}$/;
+let controlPlane = Promise.resolve();
+
+// Serialize short AWS CLI operations on credit-limited hosts. Archive
+// downloads stay outside the queue so they cannot block lease updates.
+function awsControl<T>(run: () => Promise<T>) {
+  const operation = controlPlane.then(run);
+  controlPlane = operation.then(() => {}, () => {});
+  return operation;
+}
+
 async function findContainer(docker: DockerCommand, project?: string) {
   return (await docker(['container', 'ls', '-aq', '--no-trunc', '--filter', 'name=^/' + containerName(project) + '$',
     '--filter', 'label=' + label])).trim();
@@ -62,7 +72,10 @@ async function secretEnvironment(contract: Contract, work: string, signal: Abort
   // credit-limited boot. Keep each exact parameter read bounded.
   for (const { name, parameter } of contract.environment.secrets) {
     signal.throwIfAborted();
-    const result = await awsJson(['ssm', 'get-parameter', '--name', parameter, '--with-decryption']);
+    const result = await awsControl(() => {
+      signal.throwIfAborted();
+      return awsJson(['ssm', 'get-parameter', '--name', parameter, '--with-decryption'], 30_000);
+    });
     const value = result?.Parameter;
     if (value?.Name !== parameter || value.Type !== 'SecureString' || !validSecret(value.Value)) {
       throw new Error('A declared production SecureString was unavailable.');
@@ -94,17 +107,17 @@ async function startBridge(docker: DockerCommand, id: string, work: string, port
 
 export const hostStore: HostStore = {
   async read() {
-    const { item } = await readRuntimeRow('host');
+    const { item } = await awsControl(() => readRuntimeRow('host', args => awsJson(args, 25_000)));
     return item ? JSON.parse(item.lease.S) as HostRow : undefined;
   },
   async replace(previous, next) {
     try {
-      await runCommand('aws', ['dynamodb', 'put-item', '--table-name', process.env.PHM_LEASE_TABLE!,
+      await awsControl(() => runCommand('aws', ['dynamodb', 'put-item', '--table-name', process.env.PHM_LEASE_TABLE!,
         '--output', 'json',
         '--item', JSON.stringify({ pk: { S: 'host' }, version: { S: next.version }, lease: { S: JSON.stringify(next) } }),
         ...(previous ? ['--condition-expression', '#v = :v', '--expression-attribute-names', '{"#v":"version"}',
           '--expression-attribute-values', JSON.stringify({ ':v': { S: previous.version } })]
-          : ['--condition-expression', 'attribute_not_exists(pk)'])], awsEnvironment(), AbortSignal.timeout(8000));
+          : ['--condition-expression', 'attribute_not_exists(pk)'])], awsEnvironment(), AbortSignal.timeout(20_000)));
       return true;
     } catch (error) {
       if (error instanceof CommandError && /ConditionalCheckFailedException/.test(error.detail)) return false;
@@ -246,7 +259,7 @@ async function runActivation(lease: Lease, initial: HostRow, docker: DockerComma
     enter('readiness');
     const readiness = () => probeContract(contract, bridge!.socket, signal);
     await measured('backend_health',
-      waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true)));
+      waitForContract(readiness, () => !signal.aborted && bridge!.alive() && (outbound?.alive() ?? true), 75_000));
     if (signal.aborted) return;
     const readyLease = await measured('readiness_fence', store.read());
     if (signal.aborted || !isSameActivation(readyLease, lease, Date.now())) return;
