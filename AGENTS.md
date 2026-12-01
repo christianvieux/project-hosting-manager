@@ -14,6 +14,7 @@ available. A fresh checkout and its public guides must work on their own.
   `workspace/`. Review applications before running them and honor release blocks.
 - Add focused native Node tests for configuration behavior changes. Review
   registry validation, type checking, tests, formatting, and whitespace,
-  including new files, before publishing changes.
+  including new files. Complete the [final documentation review](guides/development.md#final-documentation-review)
+  before publishing changes.
 - Obtain explicit authorization before staging, committing, pushing, creating
   a remote, deploying, provisioning paid or cloud resources, or changing DNS.

@@ -39,7 +39,7 @@ Use the app’s **Diagnostics** to see the health check and available logs.
 | --- | --- |
 | Local native | Node.js 24 and reviewed JavaScript. Runs as the current user. |
 | Local Docker | Docker Engine 28 or later on a local socket, with the reviewed image already built or loaded. |
-| AWS production | AWS CLI v2, a deployed PHM stack, an authorized profile, and one reviewed Linux x86-64 Docker image. The guide covers stack setup separately. |
+| AWS production | AWS CLI v2, a deployed PHM stack, an authorized profile, and a reviewed Linux x86-64 Docker image for each app. |
 | Anonymous visitor launch | The managed catalog, an HTTPS project domain mapping, and an explicitly public release. |
 
 Managed production supports independent reviewed HTTP applications on one

@@ -217,8 +217,8 @@ export function createSharedController(store: HostStore, compute: Compute, capac
       }
     }
     if (changed && !await store.replace(row, update(row, { apps }))) return;
-    // Read the next pass from DynamoDB after any state change. Host power
-    // changes always acquire the same record version used for admission.
+    // Read the updated record before deciding whether to stop EC2. The same
+    // version check prevents a shutdown from racing a new reservation.
     if (changed) return;
     const live = Object.values(apps).filter(app => isLive(app, at));
     if (live.length) {

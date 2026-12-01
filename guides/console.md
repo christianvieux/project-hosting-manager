@@ -17,7 +17,7 @@ To choose another workspace, set `PHM_HOME` to an absolute path before
 initialization and use the same value at launch.
 
 Run the Console in the foreground and use Ctrl+C to stop it. If the port
-is occupied, identify its owner with `ss -ltnp 'sport = :4427'` before
+is occupied, identify the listening process with `ss -ltnp 'sport = :4427'` before
 starting another process. In WSL, open the numeric loopback URL in the
 Windows browser using WSL's localhost relay.
 
