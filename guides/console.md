@@ -123,6 +123,11 @@ take precedence over saved settings.
 | Activation token file | `PHM_ACTIVATION_TOKEN_FILE` | Absolute path to the existing owner-only token file |
 | Project domain | `PHM_PROJECT_DOMAIN` | `projects.example.com` |
 
+The Console uses the project domain and the preferred labels from
+`public-projects.tfvars.json` in its local workspace to display visitor
+links. Use the same file for deployment. Each project keeps its registered
+ID for status and operations. [Hostname configuration](../infra/README.md#keep-existing-visitor-urls)
+
 Choose **Check production** to verify identity, the managed catalog, and the
 host and lease state. Authentication, catalog reads, lease reads, and launcher
 access are reported separately. Publish requires catalog read access and a

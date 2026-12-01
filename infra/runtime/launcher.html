@@ -8,6 +8,7 @@
   <p><a href="/app">Open the demo</a></p>
   <form>
     <!-- application selector -->
+    <a id="visitor-link" hidden>Open public project</a>
     <label>Activation token <input id="token" type="password" autocomplete="off" required></label>
     <button value="start">Start</button>
     <button value="stop">Stop</button>
@@ -15,6 +16,14 @@
   <p role="status" id="status">Checking status…</p>
 </main>
 <script>
+  document.addEventListener('change', event => {
+    if (event.target.id !== 'project') return;
+    const link = document.querySelector('#visitor-link');
+    const url = event.target.selectedOptions[0]?.dataset.visitorUrl;
+    link.hidden = !url;
+    if (url) link.href = url;
+    else link.removeAttribute('href');
+  });
   const status = document.querySelector('#status');
   let timer;
   let inFlight;

@@ -150,6 +150,7 @@ run "public_projects_before_dns_cutover" {
     enable_public_projects = true
     project_domain         = "projects.example.com"
     project_status_origin  = "https://www.example.com"
+    project_aliases        = { notes = { project = "notes-app", preferred = true, paths = { "/" = "/app/home", "/home" = "/app/home" } } }
   }
 
   assert {
@@ -158,6 +159,9 @@ run "public_projects_before_dns_cutover" {
       length(aws_apigatewayv2_domain_name.projects) == 0 &&
       aws_apigatewayv2_api.phm.disable_execute_api_endpoint &&
       aws_apigatewayv2_route.phm["POST /__phm/launch"].route_key == "POST /__phm/launch" &&
+      jsondecode(aws_lambda_function.phm["control"].environment[0].variables.PHM_PROJECT_ALIASES).notes.preferred &&
+      local.routes["GET /home"] == "control" && local.routes["GET /__phm/projects"] == "control" &&
+      jsondecode(aws_lambda_function.phm["control"].environment[0].variables.PHM_PROJECT_ALIASES).notes.project == "notes-app" &&
       local.routes["GET /favicon.ico"] == "control" &&
       !contains([for route in aws_apigatewayv2_stage.phm.route_settings : route.route_key], "GET /favicon.ico") &&
       aws_lambda_function.phm["control"].environment[0].variables.PHM_PORTFOLIO_ORIGIN == "https://www.example.com"

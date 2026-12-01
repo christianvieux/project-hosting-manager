@@ -82,6 +82,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
         if (specifier === '@aws-sdk/client-dynamodb') return { url: dynamodb, shortCircuit: true };
         if (specifier === '@aws-sdk/client-ec2') return { url: ec2, shortCircuit: true };
         if (specifier === '@aws-sdk/client-lambda') return { url: lambda, shortCircuit: true };
+        if (specifier === './visitor-settings.mjs') return nextResolve('../../src/visitor-settings.ts', context);
         if (['./lease.mjs', './routing.mjs', './releases.mjs', './public.mjs', './shared-host.mjs'].includes(specifier)) {
           return nextResolve(specifier.replace(/\.mjs$/, '.ts'), context);
         }
@@ -93,6 +94,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
     PRIVATE_IP: process.env.PRIVATE_IP, PROJECT_HOST: process.env.PROJECT_HOST,
     PROXY_FUNCTION: process.env.PROXY_FUNCTION,
     PHM_MANAGED_CATALOG: process.env.PHM_MANAGED_CATALOG, ACTIVATE_HASH: process.env.ACTIVATE_HASH,
+    PHM_PROJECT_ALIASES: process.env.PHM_PROJECT_ALIASES,
     PHM_PROJECT_DOMAIN: process.env.PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN: process.env.PHM_PORTFOLIO_ORIGIN,
   };
   const release = { project: 'test-managed', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
@@ -108,6 +110,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
     process.env.ACTIVATE_HASH = createHash('sha256').update(testToken).digest('hex');
     process.env.PHM_MANAGED_CATALOG = '1';
     process.env.PHM_PROJECT_DOMAIN = 'projects.example.test';
+    process.env.PHM_PROJECT_ALIASES = JSON.stringify({ notes: { project: release.project, preferred: true, paths: { '/home': '/app/home' } } });
     process.env.PHM_PORTFOLIO_ORIGIN = 'https://www.example.test';
     ({ control, proxy, sweep } = await import(handlerUrl));
   } finally {
@@ -267,6 +270,33 @@ test('scheduled readiness and proxy requests follow the active release', async t
   const portfolio = await control({ ...request, rawPath: '/__phm/projects/' + project, headers: { origin: 'https://www.example.test' } });
   assert.equal(portfolio.headers['access-control-allow-origin'], 'https://www.example.test');
   assert.equal(portfolio.headers['access-control-allow-credentials'], undefined);
+  const batch = (rawQueryString: string) => control({
+    ...request, rawPath: '/__phm/projects', rawQueryString, headers: { origin: 'https://www.example.test' },
+  });
+  const snapshot = await batch('ids=' + project + ',missing');
+  assert.equal(snapshot.headers['access-control-allow-origin'], 'https://www.example.test');
+  assert.equal(snapshot.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(snapshot.body).projects, [
+    { project, state: 'sleeping', url: 'https://notes.projects.example.test/' }, { project: 'missing', state: 'not_published' },
+  ]);
+  for (const query of ['', 'ids=../home', 'ids=a,a', 'ids=' + Array.from({ length: 21 }, (_, i) => 'p' + i).join(',')]) {
+    assert.equal((await batch(query)).statusCode, 400);
+  }
+  const query = 'tag=one&tag=two&next=%2Fdetail%3Fa%3D1&search=%24%26';
+  const destination = '/app/home?' + query;
+  const aliasHome = { ...visitors('/home', 'GET', 'notes'), rawQueryString: query };
+  const aliasLocation = (await control(aliasHome)).headers.location;
+  const canonical = 'https://' + project + '.projects.example.test/';
+  assert.equal((await control(visitors('/', 'GET', 'notes'))).headers.location, canonical);
+  assert.equal(aliasLocation, canonical + '?return=' + encodeURIComponent(destination));
+  assert.equal((await control({ ...visitors('/', 'GET', 'notes'), rawQueryString: query })).headers.location,
+    canonical + '?return=' + encodeURIComponent('/app?' + query));
+  const canonicalHome = { ...visitors('/'), rawQueryString: new URL(aliasLocation).search.slice(1) };
+  assert.ok((await control(canonicalHome)).body.includes(JSON.stringify(destination)));
+  assert.equal((await control(visitors('/home', 'GET', 'other'))).statusCode, 404);
+  assert.equal((await control(visitors('/__phm/stop', 'POST', 'notes'))).statusCode, 404);
+  assert.equal(JSON.parse(portfolio.body).url, 'https://notes.projects.example.test/');
+  assert.match((await control({ ...request, rawPath: '/' })).body, /data-visitor-url="https:\/\/notes\.projects\.example\.test\/"/);
   const hostile = await control({ ...request, rawPath: '/__phm/projects/' + project, headers: { origin: 'https://other.example.test' } });
   assert.equal(hostile.headers['access-control-allow-origin'], undefined);
   assert.equal((await launch('unknown')).statusCode, 404);
@@ -289,6 +319,7 @@ test('scheduled readiness and proxy requests follow the active release', async t
 
   origin.close();
   await once(origin, 'close');
+  assert.equal((await launch('notes')).statusCode, 404);
   assert.equal((await launch()).statusCode, 202);
   assert.equal(lease.release.project, project);
   assert.equal((await launch()).statusCode, 409);
@@ -300,6 +331,11 @@ test('scheduled readiness and proxy requests follow the active release', async t
   await proxy({ readinessVersion: lease.version });
   assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).state, 'online');
   assert.equal((await control(visitors('/'))).headers.location, '/app');
+  const beforeReads = writes.length;
+  assert.equal((await control(canonicalHome)).headers.location, destination);
+  assert.equal(JSON.parse((await batch('ids=' + project)).body).projects[0].state, 'online');
+  assert.equal(writes.length, beforeReads);
+  assert.equal((await proxy(visitors('/app/home'))).statusCode, 200);
   const publicPage = await proxy({
     ...visitors('/app'), cookies: ['__Host-demo.sid=allowed', 'other.sid=ignored'],
     headers: { authorization: 'hidden', 'x-phm-activation': testToken },
@@ -312,6 +348,8 @@ test('scheduled readiness and proxy requests follow the active release', async t
   const navigate = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
   assert.equal((await proxy({ ...visitors('/app/detail', 'GET', 'other'), headers: navigate })).headers.location,
     '/?return=%2Fapp%2Fdetail');
+  assert.equal((await proxy({ ...visitors('/app/home', 'GET', 'other'), rawQueryString: query, headers: navigate })).headers.location,
+    '/?return=' + encodeURIComponent(destination));
   assert.equal((await proxy(visitors('/app/assets/style.css', 'GET', 'other'))).statusCode, 503);
   assert.equal((await control({ ...visitors('/'), rawQueryString: 'return=%2Fapp%2Fdetail' })).headers.location, '/app/detail');
   assert.equal((await control({ ...visitors('/'), rawQueryString: 'return=%2F%2Fexternal.test%2Fapp' })).headers.location, '/app');

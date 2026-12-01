@@ -356,8 +356,15 @@ policy, and host-only scope. Verify the route and cookies over HTTPS.
 ### Portfolio integration
 
 A portfolio can read `GET /__phm/projects/<id>` from the configured launcher
-using the installation's configured status origin. Use the public project
-URL for navigation. Status and previews leave the host asleep. The
+using the installation's configured status origin. For several cards, send one
+`GET /__phm/projects?ids=notes-app,library` with up to 20 distinct catalog IDs.
+The response is `{"projects":[{"project":"notes-app","state":"sleeping","url":"https://notes.projects.example.com/"},{"project":"library","state":"not_published"}]}`.
+Each entry uses the same state and optional fields as the single-project
+response, including the preferred visitor `url` for a public release. Both routes only read the catalog and session record. A failed
+request leaves the current state unknown. Only `online` confirms readiness.
+
+Use the public project URL for navigation. Status and previews leave the
+host asleep. The
 project's visible launcher submits a same-origin POST when startup is
 available. For future prewarming, use an explicitly enabled application
 and a short-lived, single-use admission grant from a trusted portfolio

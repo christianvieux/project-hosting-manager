@@ -135,6 +135,49 @@ apply to both hostnames. The ACM certificate for the integrated AWS service
 adds no certificate fee. Extra requests and any extra compute time count
 toward normal usage charges. [ACM pricing](https://aws.amazon.com/certificate-manager/pricing/)
 
+### Keep existing visitor URLs
+
+Use the installation’s `workspace/public-projects.tfvars.json` to share
+visitor hostnames between Terraform and the local Console. Include it after
+the ordinary installation inputs with `-var-file=../workspace/public-projects.tfvars.json`
+when running Terraform from `infra`. The configured project domain supplies
+the suffix. An installation with a custom `PHM_HOME` keeps this file at its
+workspace root.
+
+```json
+{
+  "project_aliases": {
+    "notes": {
+      "project": "notes-app",
+      "preferred": true,
+      "paths": { "/": "/app/home", "/home": "/app/home" }
+    }
+  }
+}
+```
+
+One alias per project can be preferred. The Console catalog, operator
+launcher’s public link, and public status API advertise that entry URL.
+Other aliases also redirect. Without a preferred label, public links use
+the project ID.
+
+Opening `notes.<project_domain>` redirects to `notes-app.<project_domain>`.
+Reserve each alias label for that project. The canonical host owns startup,
+session cookies, and application traffic. Both `/` and `/home` open
+`/app/home` after readiness. Query parameters travel with the destination
+through startup. Check that the application actually serves the configured
+path. An alias without a path map opens `/app` from its root.
+
+Rebuild the Lambda bundle and include the alias inputs alongside the current
+installation inputs in the reviewed plan. Expect Lambda code and environment
+updates and GET routes for the batch status API and any new entry paths.
+Single-label aliases reuse the existing wildcard certificate, regional API
+mapping and DNS target. Inspect explicit DNS records for each alias first.
+If a record points elsewhere, save its value and TTL and coordinate its
+cutover to the existing gateway target. Keep the previous DNS values, inputs
+and bundle for rollback. Verify both canonical and alias hostnames before
+switching consumers. An already published release needs no new image.
+
 ## Authentication and preflight
 
 Use Terraform 1.10 or later, AWS CLI v2, and Linux x86-64 Node.js 24
