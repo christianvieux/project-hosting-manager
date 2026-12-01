@@ -63,8 +63,8 @@ aws sts get-caller-identity --profile phm-operator --region us-east-1
 In **AWS → Settings**, enter the profile, region, artifact bucket, lease table,
 instance ID, and deployed launcher URL. Save and restart the console, then
 choose **Check production**. Role permissions determine which reads and
-mutations succeed. Set up the local activation file only if you will start
-or stop production from the console. [Console setup](guides/console.md#connect-to-an-installed-aws-stack) · [AWS CLI SSO](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
+mutations succeed. To use production controls, save the private activation
+file path alongside the launcher origin in AWS Settings. [Console setup](guides/console.md#connect-to-an-installed-aws-stack) · [AWS CLI SSO](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
 
 ## Release and operate apps
 

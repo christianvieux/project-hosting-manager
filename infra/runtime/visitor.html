@@ -103,6 +103,7 @@ const messages = {
   sleeping: 'The demo is available to start.',
   busy: 'Another demo is using the shared server. Check back when its session ends.',
   capacity: 'The server has reached its capacity. Check again when another demo has finished.',
+  maintenance: 'This demo is paused for maintenance. Check availability again later.',
   stopping: 'The demo is finishing shutdown. Check again shortly.',
   not_published: 'This demo is currently unpublished.',
   unavailable: 'We couldn’t check the demo. Try checking availability again.',
@@ -185,10 +186,10 @@ function render(data, received = Date.now()) {
       activationMs: Number.isFinite(data.startedAt) ? now - data.startedAt : null,
       readyToRedirectMs: Number.isFinite(data.readyAt) ? now - data.readyAt : null,
     } });
-    location.replace('/app');
+    location.replace(initial.destination || '/app');
     return;
   }
-  if (starting || ['busy', 'capacity', 'stopping', 'not_published'].includes(data.state) || failed) eligible = false;
+  if (starting || ['busy', 'capacity', 'stopping', 'maintenance', 'not_published'].includes(data.state) || failed) eligible = false;
   announce(starting ? stages[steps[latestStage].dataset.step]
     : pending ? uncertain || 'Requesting startup…'
     : failed ? (data.reason === 'startup_timeout' ? 'The demo didn’t become ready in time.' : 'The demo failed to start.')
@@ -197,7 +198,7 @@ function render(data, received = Date.now()) {
   launch.hidden = !(starting || data.state === 'sleeping' || (failed && !data.releasing));
   launch.disabled = Boolean(starting || pending || requesting || checking || (failed && recentAttempt()));
   launch.textContent = failed ? 'Retry startup' : 'Start demo';
-  refresh.hidden = !['busy', 'capacity', 'stopping', 'unavailable'].includes(data.state) || !launch.hidden;
+  refresh.hidden = !['busy', 'capacity', 'stopping', 'maintenance', 'unavailable'].includes(data.state) || !launch.hidden;
   refresh.disabled = checking;
 }
 function schedule(delay = state.state === 'starting' || recentAttempt() ? startPoll : 8500) {

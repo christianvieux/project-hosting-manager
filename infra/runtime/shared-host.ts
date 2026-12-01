@@ -11,6 +11,7 @@ export type SharedHost = {
   day: number;
   starts: number;
   computeAfter?: number;
+  maintenance?: true;
   capacity: Capacity;
   apps: Record<string, Session>;
 };
@@ -141,7 +142,7 @@ export async function acknowledgeCleanup(store: HostStore, project: string, acti
     const at = now();
     const day = Math.floor(at / (24 * 60 * minute));
     const starts = (row.day === day ? row.starts : 0) + 1;
-    const restart = row.phase !== 'stopping' && ended.restart;
+    const restart = !row.maintenance && row.phase !== 'stopping' && ended.restart;
     const next = replaceApp(row, project, restart ? active(restart, at, day, starts) : released(ended));
     if (restart) Object.assign(next, { day, starts });
     if (await store.replace(row, next)) return;
@@ -150,12 +151,33 @@ export async function acknowledgeCleanup(store: HostStore, project: string, acti
 }
 
 type Compute = { state(): Promise<string>; start(): Promise<void>; stop(): Promise<void> };
-export type ActivationResult = 'accepted' | 'busy' | 'capacity';
+export type ActivationResult = 'accepted' | 'busy' | 'capacity' | 'maintenance';
+
+export async function setMaintenance(store: HostStore, enabled: boolean) {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const row = await store.read();
+    if (Boolean(row?.maintenance) === enabled) return;
+    const next: HostRow = row
+      ? { ...row, version: randomUUID() }
+      : { phase: 'idle', version: randomUUID(), day: 0, starts: 0 };
+    if (enabled) {
+      next.maintenance = true;
+      // Cancel queued restarts in the same write that closes admission.
+      if (shared(next)) next.apps = Object.fromEntries(Object.entries(next.apps).map(([id, app]) =>
+        [id, app.restart ? { ...app, restart: undefined, version: randomUUID() } : app]));
+    } else {
+      delete next.maintenance;
+    }
+    if (await store.replace(row, next)) return;
+  }
+  throw new Error('Could not confirm maintenance mode.');
+}
 
 export function createSharedController(store: HostStore, compute: Compute, capacity = defaultCapacity, now = Date.now) {
   async function activate(release: Release, restart = false): Promise<ActivationResult> {
     for (let attempt = 0; attempt < retries; attempt++) {
       const previous = await store.read();
+      if (previous?.maintenance) return 'maintenance';
       if (previous && !shared(previous) && previous.phase !== 'idle' || previous?.phase === 'stopping') return 'busy';
       const row = shared(previous) ? previous.phase === 'idle' ? { ...previous, capacity } : previous : {
         schema: 2 as const, phase: 'idle' as const, version: '', apps: {}, capacity,

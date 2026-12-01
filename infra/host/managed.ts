@@ -155,12 +155,13 @@ async function runActivation(lease: Lease, initial: HostRow, docker: DockerComma
   let failed = false;
   let stopSeconds = 10;
   let snapshot = projectLease(initial, project);
-  async function writeStage(value: StartupStage | 'ready', refresh = false) {
-    if (refresh) snapshot = await store.read();
-    const base = snapshot;
+  async function writeStage(value: StartupStage | 'ready', base = snapshot) {
     const next = managedStartupUpdate(base, lease, Date.now(), value);
-    if (next && await store.replace(base, next) && snapshot === base) snapshot = next;
-    return isSameActivation(snapshot, lease, Date.now()) && snapshot?.lastActivity !== undefined;
+    if (next && await store.replace(base, next)) {
+      if (snapshot === base) snapshot = next;
+      return next.lastActivity !== undefined;
+    }
+    return isSameActivation(base, lease, Date.now()) && base?.lastActivity !== undefined;
   }
   const sameLease = () => !signal.aborted && isSameActivation(projectLease(latest(), project), lease, Date.now());
   function progress(value: StartupStage) {
@@ -172,8 +173,8 @@ async function runActivation(lease: Lease, initial: HostRow, docker: DockerComma
         // Reuse an already checked lease version for best-effort telemetry.
         // A stale write loses the CAS and the next required lease check refreshes it.
         try {
-          if (next !== 'failed') snapshot = projectLease(latest(), project);
-          await writeStage(next, next === 'failed');
+          snapshot = next === 'failed' ? await store.read() : projectLease(latest(), project);
+          await writeStage(next);
         } catch {
           console.warn('Could not record managed startup progress: ' + next);
         }
@@ -275,12 +276,16 @@ async function runActivation(lease: Lease, initial: HostRow, docker: DockerComma
     }, address, managedOriginPort, undefined, {
       identity: activationIdentity(target.origin.identity, lease.activation), cookies: [],
     }));
-    const publishReady = () => writeStage('ready', true).catch(error => {
+    const publishReady = async (base?: Lease) => {
+      try { return await writeStage('ready', base ?? await store.read()); }
+      catch (error) {
         console.warn('Managed readiness write failed: ' + (error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unconfirmed'));
         return false;
-    });
+      }
+    };
+    // The conditional write still verifies the activation fence after the origin probe.
     let published = response.statusCode === 200 && !signal.aborted
-      && await measured('readiness_write', publishReady());
+      && await measured('readiness_write', publishReady(readyLease));
     timing('readiness', performance.now() - stageAt, { published });
     console.info('Managed application ready: ' + release.project + ' ' + release.contractSha256);
     stage = 'monitor';

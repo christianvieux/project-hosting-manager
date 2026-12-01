@@ -76,7 +76,8 @@ export async function publishRelease(id: string, archive: string, visitorAccess 
     throw new Error('Public releases require __Host- cookie names.');
   }
   const entry = {
-    ...(visitorAccess && { public: true }),
+    ...(contract.displayName && { displayName: contract.displayName }),
+    ...(visitorAccess && { public: true, ...(contract.routing.browserCache && { browserCache: contract.routing.browserCache }) }),
     archiveSha256: release.archiveSha256, contractSha256: fingerprint, cookies: contract.routing.cookies,
     ...(process.env.PHM_SHARED_HOST === '1' && { resources: releaseResources(contract) }),
     idleTimeoutMinutes: contract.lifecycle.idleTimeoutMinutes, maxRuntimeMinutes: contract.lifecycle.maxRuntimeMinutes,

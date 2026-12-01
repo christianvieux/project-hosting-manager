@@ -49,6 +49,8 @@ test('Console settings accept local-only installations and normalize the exact H
     projectDomain: 'projects.example.com', launcher: 'https://demo.example.com/',
   });
   assert.equal(settings.launcher, 'https://demo.example.com');
+  assert.equal(validateSettings({ activationFile: '/private/activation token' }).activationFile, '/private/activation token');
+  assert.throws(() => validateSettings({ activationFile: 'activation-token' }), /PHM_ACTIVATION_TOKEN_FILE/);
   for (const launcher of ['http://demo.example.com', 'https://demo.example.com/app', 'https://127.0.0.1',
     'https://operator@demo.example.com', 'https://demo.example.com:443', 'https://phm.localhost.']) {
     assert.throws(() => validateSettings({ launcher }), /setting|valid DNS name/);
@@ -358,7 +360,7 @@ test('production status scopes reads and reports gateway throttling', async t =>
   const status = await client.status();
   assert.deepEqual(status.catalog, { value: [] });
   assert.deepEqual(status.host, { value: 'stopped' });
-  assert.deepEqual(status.lease, { value: { phase: 'idle', ready: false } });
+  assert.deepEqual(status.lease, { value: { phase: 'idle', ready: false, maintenance: false } });
   assert.deepEqual(calls.sort(), ['dynamodb get-item', 'dynamodb get-item', 'ec2 describe-instances', 'sts get-caller-identity']);
   assert.doesNotMatch(JSON.stringify(status), /123456789012|mock-role/);
   await assert.rejects(client.control('start', 'fixture'), /launcher is throttling/);

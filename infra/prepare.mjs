@@ -23,9 +23,9 @@ const work = await mkdtemp(join(output, 'prepare-'));
 try {
   const lambda = join(work, 'lambda');
   await mkdir(lambda);
-  const modules = ['lease', 'routing', 'releases', 'lifecycle', 'public', 'shared-host'];
+  const modules = ['lease', 'routing', 'releases', 'lifecycle', 'visitor-settings', 'public', 'shared-host'];
   for (const name of modules) {
-    const path = name === 'lifecycle' ? 'src/lifecycle.ts' : `infra/runtime/${name}.ts`;
+    const path = ['lifecycle', 'visitor-settings'].includes(name) ? `src/${name}.ts` : `infra/runtime/${name}.ts`;
     const source = await readFile(join(root, path), 'utf8');
     await writeFile(join(lambda, `${name}.mjs`),
       stripTypeScriptTypes(source.replaceAll(/(from ['"])(?:\.\.\/\.\.\/src\/|\.\/)([a-z-]+)\.ts(['"])/g, '$1./$2.mjs$3')));

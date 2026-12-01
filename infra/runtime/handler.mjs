@@ -3,10 +3,10 @@ import { DynamoDBClient, GetItemCommand, PutItemCommand } from '@aws-sdk/client-
 import { EC2Client, DescribeInstancesCommand, StartInstancesCommand, StopInstancesCommand } from '@aws-sdk/client-ec2';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { createController, isLive, isSameActivation, recordReadyOrActivity } from './lease.mjs';
-import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort } from './releases.mjs';
-import { authorized, forward, json } from './routing.mjs';
+import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort, projectLabel } from './releases.mjs';
+import { appPath, authorized, forward, json } from './routing.mjs';
 import { createVisitor, projectFromHost, projectStatus, redirect } from './public.mjs';
-import { appStore, canReserve, createSharedController, defaultCapacity, projectLease, shared } from './shared-host.mjs';
+import { appStore, canReserve, createSharedController, defaultCapacity, projectLease, setMaintenance, shared } from './shared-host.mjs';
 
 const { TABLE, INSTANCE, PROJECT_HOST, ACTIVATE_HASH, PRIVATE_IP, PROXY_FUNCTION, PHM_MANAGED_CATALOG, PHM_PROJECT_DOMAIN, PHM_PORTFOLIO_ORIGIN } = process.env;
 const ddb = new DynamoDBClient({ maxAttempts: 1 });
@@ -90,7 +90,6 @@ async function currentCatalog() {
   }));
   return loadReleaseCatalog(result.Item?.catalog.S, true);
 }
-const label = (id) => id.split(/-+/).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
 const launcher = readFileSync(new URL('./launcher.html', import.meta.url), 'utf8');
 
 const visitorPage = readFileSync(new URL('./visitor.html', import.meta.url), 'utf8');
@@ -99,6 +98,9 @@ const describeProject = (id, entry, row) => {
   const now = Date.now();
   const lease = projectLease(row, id);
   const status = projectStatus(id, entry, lease, isLive(lease, now), now);
+  if (row?.maintenance && ['sleeping', 'unavailable'].includes(status.state) && !status.releasing) {
+    return { project: id, state: 'maintenance' };
+  }
   if (status.state === 'sleeping' && entry?.public && shared(row)) {
     if (row.phase === 'stopping') return { project: id, state: 'stopping' };
     if (!canReserve(row, entry.release)) return { project: id, state: 'capacity' };
@@ -137,7 +139,7 @@ export async function control(event) {
     try { catalog = await currentCatalog(); }
     catch (error) { reportError('catalog_failed', error); }
     const choices = catalog?.size ? [legacyProject, ...[...catalog.keys()].sort()].map(id =>
-      `<option value="${id}">${label(id)}</option>`).join('') : '';
+      `<option value="${id}">${(catalog.get(id)?.displayName ?? projectLabel(id)).replaceAll('&', '&amp;')}</option>`).join('') : '';
     return {
       statusCode: 200, body: launcher.replace('<!-- application selector -->',
         choices ? `<label>Application <select id="project">${choices}</select></label>` : ''),
@@ -150,6 +152,12 @@ export async function control(event) {
   }
   if (!authorized(event, PROJECT_HOST, ACTIVATE_HASH)) return json(403, { code: 'ACTIVATION_DENIED', error: 'activation denied' });
   try {
+    if (event.rawPath === '/__phm/maintenance') {
+      const mode = event.headers?.['x-phm-maintenance'];
+      if (!['pause', 'resume'].includes(mode)) return json(400, { error: 'choose pause or resume' });
+      await setMaintenance(store, mode === 'pause');
+      return json(200, { maintenance: mode === 'pause' });
+    }
     if (event.rawPath === '/__phm/stop') {
       const project = event.headers?.['x-phm-project'];
       const row = await store.read();
@@ -197,7 +205,7 @@ export async function sweep() {
 const waiting = (lease) => !isLive(lease, Date.now())
   ? lease?.phase === 'stopping' ? 'stopping' : 'offline'
   : lease.lastActivity === undefined ? 'starting' : 'unavailable';
-const readyStatus = (release) => json(200, { state: 'ready', ...(release && { project: label(release.project) }) });
+const readyStatus = (release) => json(200, { state: 'ready', ...(release && { project: projectLabel(release.project) }) });
 
 export async function proxy(event) {
   // API Gateway always supplies a requestContext. Its HTTP body is never an internal event.
@@ -215,22 +223,26 @@ export async function proxy(event) {
     return json(404, { error: 'application unavailable' });
   }
   try {
-    const row = await store.read();
+    const [row, catalog] = await Promise.all([store.read(), project ? currentCatalog() : undefined]);
     const selected = project ?? logProject ?? (status && new URLSearchParams(event.rawQueryString).get('project') || undefined);
     const lease = projectLease(row, selected);
     if (logs && (!shared(row) || !isLive(lease, Date.now()) || lease.lastActivity === undefined)) {
       return json(409, { error: 'application output unavailable' });
     }
+    const entry = project && catalog?.get(project);
     if (project) {
-      const entry = (await currentCatalog()).get(project);
-      const result = describeProject(project, entry, row);
+      const result = describeProject(project, entry || undefined, row);
       const readOnly = ['GET', 'HEAD'].includes(event.requestContext.http.method);
       if (!readOnly && event.headers?.origin !== 'https://' + event.requestContext.domainName) {
         return json(403, { error: 'same-origin request required' });
       }
       if (result.state !== 'online') {
         if (result.state === 'not_published') return json(404, result);
-        return readOnly ? redirect('/') : json(503, result);
+        if (event.requestContext.http.method === 'GET' && appPath(event.rawPath)
+            && event.headers?.['sec-fetch-mode'] === 'navigate' && event.headers?.['sec-fetch-dest'] === 'document') {
+          return redirect(event.rawPath === '/app' ? '/' : '/?return=' + encodeURIComponent(event.rawPath));
+        }
+        return json(503, { ...result, launcher: '/' });
       }
     }
     if (scheduled && (!isLive(lease, Date.now()) || lease.version !== event.readinessVersion
@@ -246,7 +258,7 @@ export async function proxy(event) {
     }
     const origin = target.origin && {
       ...target.origin, identity: activationIdentity(target.origin.identity, lease.activation),
-      ...(project && { originHost: PROJECT_HOST, appHost: event.requestContext.domainName }),
+      ...(project && { originHost: PROJECT_HOST, appHost: event.requestContext.domainName, browserCache: entry?.browserCache }),
     };
     const port = target.release?.contractSha256 ? managedOriginPort : 8080;
     const sessionProject = project ?? lease.release?.project;
@@ -283,7 +295,9 @@ export async function proxy(event) {
       return scheduled ? undefined : readyStatus(target.release);
     }
     if (lease.lastActivity === undefined) return json(503, { state: 'starting', launcher: '/' });
-    const response = await forward(event, PRIVATE_IP, port, undefined, origin);
+    const response = await forward(event, PRIVATE_IP, port,
+      reason => audit({ event: 'app_origin_failure', reason, ...(project && { project }), requestId: event.requestContext.requestId }),
+      origin);
     if (target.origin && !isSameActivation(await app.read(), lease, Date.now())) {
       return json(503, { error: 'application unavailable' });
     }

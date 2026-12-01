@@ -72,7 +72,7 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
   const origin = 'http://' + allowedHosts[0];
   const sessions = createSessions(verify);
   const config = await installation();
-  const aws = production(config.settings, config.trustedLauncher);
+  const aws = production(config.settings, config.trustedLauncher, undefined, undefined, config.settings.activationFile);
   const jobs = await createJobs(Boolean(reviewBackend));
   let runtimeCheck: ReturnType<typeof runtimeInventory> | undefined;
   const checkRuntime = () => runtimeCheck ??= runtimeInventory().finally(() => { runtimeCheck = undefined; });
@@ -178,6 +178,11 @@ export async function makeConsole(port: number, verify: Awaited<ReturnType<typeo
       const operation = body.operation;
       if (reviewBackend && !['activate', 'production-stop', 'production-restart', 'production-logs'].includes(String(operation))) {
         throw new ConsoleError(400, 'Select a local review operation.');
+      }
+      if (operation === 'production-pause' || operation === 'production-resume') {
+        const mode = operation === 'production-pause' ? 'pause' : 'resume';
+        confirm(body.confirmation, mode);
+        return send(response, await jobs.start(['production'], operation, undefined, () => aws.control(mode)), 202);
       }
       if (operation === 'production-logs') {
         return send(response, { detail: await (reviewBackend ?? aws).control('logs', applicationId(body.id)) });

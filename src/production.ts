@@ -1,4 +1,5 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { awsEnvironment } from './artifacts.ts';
 import { CommandError, OperationError, runCommand } from './command.ts';
 import { idPattern, shaPattern } from './catalog.ts';
@@ -66,30 +67,37 @@ function viewLease(lease: Lease, now: number) {
 }
 
 export function viewHost(raw: string | undefined, now: number) {
-  if (raw === undefined) return { phase: 'idle', ready: false };
+  if (raw === undefined) return { phase: 'idle', ready: false, maintenance: false };
   const row: HostRow = JSON.parse(raw);
-  if (!shared(row)) return viewLease(row, now);
+  if (!shared(row)) return { ...viewLease(row, now), maintenance: row.maintenance === true };
   const applications = Object.entries(row.apps).map(([id, app]) => {
     if (!idPattern.test(id)) throw new Error('Invalid application session.');
     return { ...viewLease(app, now), project: id, restart: Boolean(app.restart) };
   }).sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity) || a.project.localeCompare(b.project));
-  return { phase: row.phase, ready: applications.some(app => app.ready), applications,
+  return { phase: row.phase, maintenance: row.maintenance === true, ready: applications.some(app => app.ready), applications,
     capacity: { total: row.capacity, available: availableCapacity(row) }, starts: row.starts };
 }
 
-export function production(settings: ProductionSettings, trustedLauncher: string, run = checkedAws, request = fetch) {
+export function production(settings: ProductionSettings, trustedLauncher: string, run = checkedAws, request = fetch,
+  activationFile = process.env.PHM_ACTIVATION_TOKEN_FILE) {
   let creditCheck: { checkedAt: number; result: Promise<{ balance: number; at: number } | undefined> } | undefined;
-  const activationFile = process.env.PHM_ACTIVATION_TOKEN_FILE;
   async function activationToken() {
     if (!activationFile || !trustedLauncher) throw new OperationError(400,
-      'Configure PHM_LAUNCHER_URL and an owner-only PHM_ACTIVATION_TOKEN_FILE in the terminal, then restart.');
-    const info = await lstat(activationFile).catch(() => undefined);
-    if (!info?.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) || info.size > 66) {
-      throw new OperationError(400, 'The configured activation token file must be an owner-only regular file.');
-    }
-    const token = (await readFile(activationFile, 'utf8')).trim();
-    if (!/^[a-f0-9]{64}$/.test(token)) throw new OperationError(400, 'The configured activation token file is invalid.');
-    return token;
+      'Pair the launcher HTTPS origin and private activation token file in AWS Settings, or set both launch environment overrides. Restart the Console.');
+    const unsafe = 'The activation token path must point to an owner-only regular file. Check the path and permissions in AWS Settings.';
+    const file = await open(activationFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch(() => { throw new OperationError(400, unsafe); });
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) || info.size > 66) {
+        throw new OperationError(400, unsafe);
+      }
+      const bytes = Buffer.alloc(67);
+      const { bytesRead } = await file.read(bytes);
+      const token = bytes.subarray(0, bytesRead).toString('utf8').trim();
+      if (bytesRead > 66 || !/^[a-f0-9]{64}$/.test(token)) throw new OperationError(400, 'The configured activation token file is invalid.');
+      return token;
+    } finally { await file.close(); }
   }
   const invoke = (args: string[]) => run([...args, '--profile', settings.profile]);
   const identity = async () => {
@@ -107,7 +115,7 @@ export function production(settings: ProductionSettings, trustedLauncher: string
   const catalogEntries = async () => {
     const { item } = await readRuntimeRow(catalogKey, invoke);
     return [...loadReleaseCatalog(item?.catalog.S, true)].map(([id, target]) => ({
-      ...target.release, id, public: target.public === true,
+      ...target.release, id, displayName: target.displayName, public: target.public === true,
       url: target.public && settings.projectDomain ? `https://${id}.${settings.projectDomain}/` : undefined,
     }));
   };
@@ -176,9 +184,10 @@ export function production(settings: ProductionSettings, trustedLauncher: string
     return { checkedAt, connection, catalog, lease, host, credits, configured: Boolean(controlAccess.value),
       controlError: controlAccess.error, launcher: settings.launcher };
   }
-  async function control(operation: 'start' | 'stop' | 'restart' | 'logs', id?: string) {
+  async function control(operation: 'start' | 'stop' | 'restart' | 'logs' | 'pause' | 'resume', id?: string) {
     await identity();
-    if (operation !== 'stop' && !id || id !== undefined && !idPattern.test(id)) {
+    const maintenance = operation === 'pause' || operation === 'resume';
+    if (!maintenance && operation !== 'stop' && !id || id !== undefined && !idPattern.test(id)) {
       throw new OperationError(400, 'Choose a valid application ID.');
     }
     const token = await activationToken();
@@ -189,12 +198,19 @@ export function production(settings: ProductionSettings, trustedLauncher: string
         throw new OperationError(409, 'Application-scoped operations require the shared production runtime.');
       }
     }
-    const response = await request(origin + '/__phm/' + (operation === 'restart' ? 'start' : operation), {
+    const response = await request(origin + '/__phm/' + (maintenance ? 'maintenance' : operation === 'restart' ? 'start' : operation), {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
       headers: { origin, 'x-phm-activation': token, ...(id && { 'x-phm-project': id }),
-        ...(operation === 'restart' && { 'x-phm-restart': '1' }) },
+        ...(operation === 'restart' && { 'x-phm-restart': '1' }), ...(maintenance && { 'x-phm-maintenance': operation }) },
     }).catch(() => { throw new OperationError(503, 'The launcher response was unconfirmed. Refresh production status before retrying.'); });
     if (operation === 'logs' && response.ok) return (await response.text()).slice(-8192);
+    if (maintenance && response.status === 200) {
+      const result = await response.json().catch(() => undefined);
+      if (result?.maintenance === (operation === 'pause')) return operation === 'pause'
+        ? 'Maintenance enabled. New activations are paused and queued restarts were canceled.'
+        : 'Maintenance ended. New activations are allowed.';
+      throw new OperationError(503, 'The maintenance response was unconfirmed. Check production status.');
+    }
     const outcome = response.status === 409 ? await response.json().catch(() => undefined) : undefined;
     if (response.status !== 409) await response.body?.cancel().catch(() => {});
     if (response.status === 429) throw new OperationError(429,
@@ -204,6 +220,8 @@ export function production(settings: ProductionSettings, trustedLauncher: string
     if (response.status === 202) return operation === 'start' ? 'Activation accepted. Refresh production to check readiness.'
       : operation === 'restart' ? 'Restart accepted. The selected release starts after cleanup.'
         : id ? 'Application shutdown accepted.' : 'Shutdown requested for all production sessions.';
+    if (response.status === 409 && outcome?.state === 'maintenance') throw new OperationError(409,
+      'Production activations are paused. Resume activations from AWS Applications when maintenance is complete.');
     if (response.status === 409) throw new OperationError(409, outcome?.state === 'capacity'
       ? 'The shared host has insufficient capacity for this release.' : 'The application or shared host is busy. Check production status.');
     if (response.status === 403) throw new OperationError(403, 'The launcher denied the activation token. Check the configured file and launcher.');

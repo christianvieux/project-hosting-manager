@@ -42,7 +42,7 @@ run "launch_throttling" {
       aws_apigatewayv2_stage.phm.default_route_settings[0].throttling_rate_limit == 1 &&
       aws_apigatewayv2_stage.phm.default_route_settings[0].throttling_burst_limit == 2 &&
       toset([for route in aws_apigatewayv2_stage.phm.route_settings : route.route_key]) ==
-      toset(["POST /__phm/start", "POST /__phm/stop", "ANY /app", "ANY /app/{proxy+}"]) &&
+      toset(["POST /__phm/start", "POST /__phm/stop", "POST /__phm/maintenance", "ANY /app", "ANY /app/{proxy+}"]) &&
       alltrue([
         for route in aws_apigatewayv2_stage.phm.route_settings :
         startswith(route.route_key, "POST")

@@ -147,3 +147,26 @@ dialog .actions { justify-content: flex-end; }
 .field-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; }
 .field-requirement { color: var(--muted); font-size: .78rem; font-weight: 500; }
 .advanced-content { margin-top: 1rem; }
+
+.disabled-control { position: relative; display: inline-block; }
+label > .disabled-control { display: block; }
+.disabled-control > [aria-disabled="true"] { cursor: default; opacity: .7; }
+.disabled-reason {
+  position: absolute;
+  z-index: 3;
+  inset-block-end: calc(100% + .35rem);
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(17rem, 75vw);
+  padding: .45rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: .35rem;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: .8rem;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+}
+.disabled-control:hover > .disabled-reason,
+.disabled-control:focus-within > .disabled-reason { opacity: 1; }

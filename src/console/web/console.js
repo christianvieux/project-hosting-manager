@@ -23,8 +23,20 @@ const runtimeFailuresSeen = new Set();
 
 const time = stamp => typeof stamp === 'number' ? new Date(stamp).toLocaleString() : 'Unavailable';
 const pill = (text, tone) => el('span', { class: 'pill' + (tone ? ' ' + tone : '') }, text);
-const button = (label, onclick, className, disabled = false) => el('button',
-  { type: 'button', onclick, class: className, disabled }, label);
+let disabledReasonId = 0;
+function explainDisabled(control, reason) {
+  const id = 'disabled-reason-' + ++disabledReasonId;
+  control.setAttribute('aria-disabled', 'true');
+  control.setAttribute('aria-describedby', id);
+  return el('span', { class: 'disabled-control' }, control,
+    el('span', { id, class: 'disabled-reason' }, reason));
+}
+function button(label, onclick, className, disabled = false) {
+  const reason = typeof disabled === 'string' && disabled;
+  const control = el('button', { type: 'button', onclick: reason ? () => {} : onclick, class: className,
+    disabled: !reason && Boolean(disabled) }, label);
+  return reason ? explainDisabled(control, reason) : control;
+}
 const routePath = (view, environment = scope(), item) => '#' + environment + '/' + view + (item ? '/' + item : '');
 const nav = (label, view, className = 'button', environment = scope(), item) =>
   el('a', { href: routePath(view, environment, item), class: className }, label);
@@ -181,7 +193,7 @@ $('#confirm-form').addEventListener('submit', event => {
 });
 
 const productionLifecycle = ['activate', 'production-stop', 'production-restart'];
-const awsOperations = ['publish', 'unpublish', ...productionLifecycle];
+const awsOperations = ['publish', 'unpublish', 'production-pause', 'production-resume', ...productionLifecycle];
 const lifecycleOperations = ['start', 'stop', 'restart'];
 const jobScope = job => awsOperations.includes(job.operation) ? 'aws' : 'local';
 const activityLink = (job, label = 'View operation in Activity') => nav(label, 'activity', '', jobScope(job), job.id);
@@ -422,7 +434,8 @@ function updateRuntime() {
     const { runtime: id, part, registry } = node.dataset;
     const state = readRuntime(id, registry);
     const record = selected?.contract.id === id ? selected : null;
-    const blocked = appBusy(id) || Boolean(runtimeStatus.request || runtimeStatus.error);
+    const blocked = appBusy(id) ? 'Wait for the current operation to finish.'
+      : runtimeStatus.request ? 'Wait for the local status check to finish.' : runtimeStatus.error;
     const signature = JSON.stringify([state, record?.approved, blocked, record?.removalBlock, part === 'remove' && awsBusy()]);
     if (signature === node.dataset.signature) continue;
     node.dataset.signature = signature;
@@ -527,9 +540,9 @@ function localLifecycle(record, runtime, blocked) {
   const details = nav('Diagnostics', 'diagnostics', 'button', 'local', id);
   if (runtime.state === 'ready' || runtime.state === 'unhealthy' || runtime.state === 'failed' && runtime.startedAt) {
     return actions(runtime.url && external(runtime.url, 'Open application'),
-      button('Stop locally', () => runOperation('stop', opts, ['Stop local application', 'This ends the current local run.', id]), undefined, !canStop || blocked),
+      button('Stop locally', () => runOperation('stop', opts, ['Stop local application', 'This ends the current local run.', id]), undefined, blocked || !canStop && 'Approve the reviewed driver before stopping the application.'),
       button('Restart locally', () => runOperation('restart', opts, ['Restart local application', 'This stops and starts the reviewed application.', id]),
-        undefined, !record.approved || blocked), details);
+        undefined, blocked || !record.approved && 'Review and approve the saved contract first.'), details);
   }
   if (runtime.state === 'starting' || runtime.state === 'stopping') {
     return actions(paragraph(runtime.detail), runtime.job && activityLink(runtime.job), details);
@@ -537,7 +550,7 @@ function localLifecycle(record, runtime, blocked) {
   if (runtime.state === 'checking') return loading(runtime.detail);
   if (runtime.state === 'unknown' || runtime.state === 'error') return actions(refreshButton(), details);
   const failed = runtime.state === 'failed';
-  return actions(button(failed ? 'Retry start' : 'Start locally', () => runOperation('start', opts), 'primary', !record.approved || blocked),
+  return actions(button(failed ? 'Retry start' : 'Start locally', () => runOperation('start', opts), 'primary', blocked || !record.approved && 'Review and approve the saved contract first.'),
     details, failed && runtime.job && activityLink(runtime.job, 'View failed operation'));
 }
 
@@ -546,10 +559,10 @@ function localActions(record) {
   return [
     runtimeCell(id, 'actions'),
     el('fieldset', { 'data-local-actions': id, class: 'action-group' }, actions(button('Edit contract', () => openRecord(id, 'editor', 'local')),
-      button('Approve reviewed contract', () => runOperation('approve', recordOptions(record), approvalPrompt(id)), undefined, record.approved),
+      button('Approve reviewed contract', () => runOperation('approve', recordOptions(record), approvalPrompt(id)), undefined, record.approved && 'This contract is already approved.'),
       record.contract.runtime.mode === 'docker' && record.contract.runtime.driver &&
         button('Build with reviewed driver', () => runOperation('build', recordOptions(record),
-          ['Build reviewed application', 'This executes the approved local Docker driver. Review its build inputs before proceeding.', id]), undefined, !record.approved),
+          ['Build reviewed application', 'This executes the approved local Docker driver. Review its build inputs before proceeding.', id]), undefined, !record.approved && 'Review and approve the saved contract first.'),
       nav('Environment', 'environment', 'button', 'local', id),
       button('Open AWS deployment', () => navigate('deployment', 'aws')))),
   ];
@@ -561,7 +574,8 @@ function removalAction(record, runtime, blocked) {
   const stopped = runtime.state === 'stopped' || runtime.state === 'failed' && !runtime.startedAt;
   return actions(button('Remove application', () => runOperation('remove', recordOptions(record),
     ['Remove application', 'Remove the registered contract, its approval, and saved contract history. PHM keeps the original source, images, archives, settings, secrets, logs, application data, and AWS resources.', id]),
-  'danger', !stopped || blocked || awsBusy()));
+  'danger', blocked || !stopped && 'Stop the local application first.'
+    || awsBusy() && 'Wait for the current AWS operation to finish.'));
 }
 
 function ordinaryEnvironment(record, saved) {
@@ -730,13 +744,20 @@ function productionApps() {
   const connected = Boolean(production?.connection?.value);
   const available = connected && production.configured;
   const busy = awsBusy() || Boolean(productionStatus.error);
-  const canActivate = available && (sharedHost ? lease.phase !== 'stopping'
-    : (!lease || lease.phase === 'idle') && (!host || host === 'stopped'));
+  const connectionReason = !connected && (production?.connection?.error ?? production?.connection?.unavailable
+    ?? productionStatus.error ?? 'Check the AWS connection before retrying.');
+  const controlReason = connectionReason || !available && (production?.controlError ?? 'Configure launcher access in AWS Settings.');
+  const busyReason = 'Wait for the current operation or status check to finish.';
+  const maintenance = lease?.maintenance === true;
+  const startReason = controlReason || maintenance && 'Resume activations after maintenance.'
+    || (sharedHost ? lease.phase === 'stopping' : lease && lease.phase !== 'idle' || host && host !== 'stopped')
+      && 'Wait for the host to finish its current session or shutdown.';
   const issue = production?.catalog?.error ?? production?.connection?.error;
   const unavailable = production?.catalog?.unavailable ?? production?.connection?.unavailable;
   return panel(sharedReview ? 'Review applications' : 'Published applications',
     actions(productionRefresh(), !sharedReview && nav('AWS settings', 'settings')),
     feedback(productionStatus, 'production status'),
+    maintenance && paragraph('Maintenance is active. Production status and shutdown remain available.'),
     apps === undefined ? issue ? paragraph(issue, 'error-text')
       : production ? paragraph(unavailable ?? 'The production catalog is unavailable.')
         : !productionStatus.error && loading('Checking the AWS catalog…')
@@ -749,31 +770,40 @@ function productionApps() {
           const publicLink = app.public && app.url;
           const open = session?.ready && (publicLink && !earlier ? publicLink
             : operatorProject === app.id && production.launcher && production.launcher + '/app');
-          return [app.id, app.contractSha256 ? el('code', { title: app.contractSha256 }, app.contractSha256.slice(0, 12)) : '—',
+          return [app.displayName ?? app.id, app.contractSha256 ? el('code', { title: app.contractSha256 }, app.contractSha256.slice(0, 12)) : '—',
             app.unpublished ? 'Unpublished' : publicLink ? external(publicLink, 'Visitor URL') : external(production.launcher, 'Operator launcher'),
             lease ? el('div', {}, productionSession(session) + (earlier ? ' · Earlier release' : ''),
               session?.deadline && paragraph((session.phase === 'stopping' ? 'Cleanup deadline ' : 'Session deadline ') + time(session.deadline))) : 'Unavailable',
             actions(open && external(open, 'Open application'),
               button(sharedReview ? 'Start' : 'Activate', () => runOperation('activate', { id: app.id },
                 sharedReview ? null : ['Activate production', 'This starts billable EC2 capacity.', app.id]),
-              undefined, !canActivate || appBlocked || Boolean(session && session.phase !== 'idle') || app.unpublished),
+              undefined, startReason || appBlocked && busyReason || app.unpublished && 'Publish an approved release first.'
+                || session && session.phase !== 'idle' && 'Wait for the current application session to end.'),
               sharedHost && session && session.phase !== 'idle' && button('Stop', () => runOperation('production-stop', { id: app.id },
                 [sharedReview ? 'Stop application' : 'Stop production application', 'This ends the application session after cleanup.', app.id]),
-              undefined, !available || appBlocked || session.phase === 'stopping' && !session.restart),
+              undefined, controlReason || appBlocked && busyReason
+                || session.phase === 'stopping' && !session.restart && 'Shutdown is already in progress.'),
               sharedHost && running && !app.unpublished && button('Restart', () => runOperation('production-restart', { id: app.id },
                 [sharedReview ? 'Restart application' : 'Restart production application', 'This starts the selected release after cleanup.', app.id]),
-              undefined, !available || appBlocked),
+              undefined, controlReason || maintenance && 'Resume activations after maintenance.' || appBlocked && busyReason),
               sharedHost && session?.ready && nav('Logs', 'diagnostics', 'button', 'aws', app.id),
               registry.value?.apps.some(item => item.id === app.id && !item.error)
                 && button('Deployment', () => openRecord(app.id, 'deployment', 'aws')),
               !sharedReview && !app.unpublished && button('Unpublish', () => runOperation('unpublish', { id: app.id },
                 ['Unpublish production release', 'This removes future selections and closes visitor access. An active session must be stopped separately.', app.id]),
-              undefined, !connected || busy || appBusy(app.id)))];
+              undefined, connectionReason || (busy || appBusy(app.id)) && busyReason))];
         })),
     actions(button(sharedReview ? 'Stop all applications' : sharedHost ? 'Stop all production applications' : 'Request production shutdown',
       () => runOperation('production-stop', {},
         [sharedReview ? 'Stop all applications' : 'Shut down production', 'This ends all active sessions after cleanup.', 'shutdown']),
-      undefined, !available || busy || lease?.phase === 'idle' && host === 'stopped' || lease?.phase === 'stopping')),
+      undefined, controlReason || busy && busyReason || lease?.phase === 'idle' && host === 'stopped' && 'The production host is stopped.'
+        || lease?.phase === 'stopping' && 'Shutdown is already in progress.'),
+      !sharedReview && button(maintenance ? 'Resume activations' : 'Pause activations',
+        () => runOperation(maintenance ? 'production-resume' : 'production-pause', {}, maintenance
+          ? ['Resume production activations', 'This allows new operator and public launches.', 'resume']
+          : ['Pause production activations', 'Current sessions continue. New starts are blocked and queued restarts are canceled.', 'pause']),
+        undefined, controlReason || busy && busyReason || !lease && (production?.lease?.error ?? production?.lease?.unavailable
+          ?? 'Check the production lease before changing maintenance mode.'))),
     connected && !production.configured && paragraph(production.controlError ?? 'Launcher control is unavailable.'),
     !sharedReview && connected && paragraph('Catalog reads and the signed launcher have separate permissions. Publication and unpublishing require their own write grants.'));
 }
@@ -863,7 +893,9 @@ function publicationControls() {
     }, ['Publish production release', visitorAccess
       ? 'This uploads the approved objects and enables visitors to request billable activations.'
       : 'This uploads approved objects to S3 and changes the production catalog.', id]), 'primary',
-    !ready || awsBusy() || appBusy(id) || Boolean(issue) || !selected.approved || !selected.contract.release?.production)),
+    issue || !ready && 'Check AWS publication access first.' || (awsBusy() || appBusy(id)) && 'Wait for the current operation to finish.'
+      || !selected.approved && 'Review and approve the saved contract first.'
+      || !selected.contract.release?.production && 'Configure the production release and its archive first.')),
     production === undefined && !error ? loading('Checking AWS access for publication…')
       : request ? feedback(productionStatus, 'AWS access')
         : issue ? paragraph(issue, 'error-text') : unavailable && paragraph(unavailable),
@@ -1120,7 +1152,8 @@ const settingFields = [
   ['bucket', 'Private artifact bucket', 'The S3 bucket used for content-addressed contracts and archives.'],
   ['table', 'Lease and catalog table', 'The existing DynamoDB table name.'],
   ['instance', 'EC2 instance ID', 'Optional. Enables a scoped instance status check.'],
-  ['launcher', 'Production launcher URL', 'Example https://demo.example.com. An environment override is required for token-based control.'],
+  ['launcher', 'Production launcher URL', 'Example https://demo.example.com. PHM sends the activation credential only to the configured HTTPS origin.'],
+  ['activationFile', 'Activation token file', 'Enter the absolute path to the existing owner-only token file.'],
   ['projectDomain', 'Public project domain', 'Example projects.example.com. The Console uses this to display application URLs.'],
 ];
 
@@ -1145,10 +1178,14 @@ async function settings(when) {
       } catch (error) { notify(error.message, true); }
       finally { event.submitter.disabled = false; }
     } },
-    el('div', { class: 'fields' }, settingFields.map(([key, label, text]) => el('label', {},
-      label, el('input', { name: key, 'aria-label': label, value: config.overrides.includes(key) ? config.active[key] : config.saved[key], autocomplete: 'off', maxlength: 255,
-        disabled: config.overrides.includes(key) }),
-      el('small', {}, text + (config.overrides.includes(key) ? ' Set by the launch environment.' : ''))))),
+    el('div', { class: 'fields' }, settingFields.map(([key, label, text]) => {
+      const overridden = config.overrides.includes(key);
+      const control = el('input', { name: overridden ? undefined : key, 'aria-label': label,
+        value: overridden ? config.active[key] : config.saved[key], autocomplete: 'off', readonly: overridden,
+        maxlength: key === 'activationFile' ? 4096 : 255 });
+      return el('label', {}, label, overridden ? explainDisabled(control,
+        'Change the launch environment override and restart the Console.') : control, el('small', {}, text));
+    })),
     actions(el('button', { type: 'submit', class: 'primary' }, 'Save installation settings')));
     for (const key of config.overrides) form.append(el('input', { type: 'hidden', name: key, value: config.saved[key] }));
     placeholder.replaceWith(panel('AWS connection settings',

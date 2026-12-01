@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { launcherOrigin } from '../production.ts';
 import { dataDirectory } from '../paths.ts';
@@ -11,6 +12,7 @@ const fields = {
   table: { env: 'PHM_LEASE_TABLE', pattern: /^[A-Za-z0-9_.-]{3,255}$/ },
   instance: { env: 'PHM_INSTANCE_ID', pattern: /^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$/ },
   launcher: { env: 'PHM_LAUNCHER_URL', pattern: /^https:\/\/[a-z0-9.-]+\/?$/ },
+  activationFile: { env: 'PHM_ACTIVATION_TOKEN_FILE', pattern: /^[^\x00-\x1f\x7f]+$/u },
   projectDomain: { env: 'PHM_PROJECT_DOMAIN', pattern: domain },
 };
 export type Settings = Record<keyof typeof fields, string>;
@@ -21,7 +23,8 @@ export function validateSettings(value: unknown): Settings {
   input(Object.keys(raw).every(key => Object.hasOwn(fields, key)), 'Unknown installation setting.');
   return Object.fromEntries(keys.map(key => {
     const value = raw[key] ?? '';
-    input(typeof value === 'string' && value.length <= 255 && (!value || fields[key].pattern.test(value)),
+    input(typeof value === 'string' && value.length <= (key === 'activationFile' ? 4096 : 255) && (!value || fields[key].pattern.test(value))
+      && (key !== 'activationFile' || !value || isAbsolute(value)),
       'Invalid installation setting: ' + fields[key].env);
     if (key === 'launcher' && value) {
       return [key, launcherOrigin(value)];
@@ -43,9 +46,11 @@ export async function installation() {
   const saved = await load();
   const overrides = keys.filter(key => process.env[fields[key].env] !== undefined);
   const settings = validateSettings({ ...saved, ...Object.fromEntries(overrides.map(key => [key, process.env[fields[key].env]])) });
-  const trustedLauncher = overrides.includes('launcher') ? settings.launcher : '';
+  // Treat the origin and credential as a pair. A token override is never sent to a saved origin.
+  const trustedLauncher = overrides.includes('activationFile') && !overrides.includes('launcher')
+    || !overrides.includes('activationFile') && settings.launcher !== saved.launcher ? '' : settings.launcher;
   for (const key of keys) {
-    if (settings[key]) process.env[fields[key].env] = settings[key];
+    if (key !== 'activationFile' && settings[key]) process.env[fields[key].env] = settings[key];
   }
   if (settings.profile) {
     for (const key of ['AWS_DEFAULT_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',

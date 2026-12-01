@@ -1,10 +1,9 @@
 import type { Lease } from './lease.ts';
-import type { ManagedTarget, Release } from './releases.ts';
+import { projectLabel, type ManagedTarget, type Release } from './releases.ts';
 import type { ActivationResult } from './shared-host.ts';
-import { json, type GatewayEvent } from './routing.ts';
+import { appPath, json, type GatewayEvent } from './routing.ts';
 
 const projectPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const projectNames = new Map([['recipe-app', 'Recipes'], ['famous-quotes', 'QuoteFolio'], ['chapterlist', 'ChapterList']]);
 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <rect width="24" height="24" rx="6" fill="#3554cf"/>
 <path d="M6 7h12v10H6zM9 11l2 2-2 2m4 0h2" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -79,10 +78,12 @@ export function createVisitor(page: string, readStatus: (project: string, target
       }
       const status = await readStatus(project, entry);
       if (path !== '/') return json(200, status);
-      if (status.state === 'online') return redirect('/app');
-      const name = projectNames.get(project) ?? project.split(/-+/).map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+      const requested = new URLSearchParams(event.rawQueryString).get('return') ?? '';
+      const destination = requested.length <= 512 && appPath(requested) ? requested : '/app';
+      if (status.state === 'online') return redirect(destination);
+      const name = (entry.displayName ?? projectLabel(project)).replaceAll('&', '&amp;');
       return { statusCode: 200, body: template.replaceAll('<!-- project -->', name)
-        .replace('{"state":"checking"}', JSON.stringify(status).replaceAll('<', '\\u003c')),
+        .replace('{"state":"checking"}', JSON.stringify({ ...status, destination }).replaceAll('<', '\\u003c')),
       headers: {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
         'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",

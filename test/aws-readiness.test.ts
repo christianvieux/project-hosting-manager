@@ -184,6 +184,19 @@ test('scheduled readiness and proxy requests follow the active release', async t
   let hits = 0;
   const backend = createServer((req, res) => {
     hits++;
+    if (req.url?.startsWith('/app/assets/')) {
+      const script = req.url.endsWith('.js');
+      res.setHeader('content-type', script ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8');
+      res.setHeader('cache-control', 'public, max-age=900');
+      if (req.url.includes('sensitive')) res.setHeader('set-cookie', '__Host-demo.sid=fixture; Path=/; HttpOnly; Secure; SameSite=Lax');
+      if (req.url.includes('spoofed')) {
+        res.setHeader('x-phm-static-max-age', '900');
+        res.setHeader('cache-control', 'private, max-age=3600');
+      }
+      if (req.url.includes('missing')) res.statusCode = 404;
+      res.end(script ? 'let fixture = true;' : 'body { color: black; }');
+      return;
+    }
     if (req.url === '/app/slow') setLease({ ...lease, phase: 'stopping', version: 'stopping' });
     res.setHeader('set-cookie', [
       'managed.sid=fixture; Path=/app; HttpOnly; Secure; SameSite=Lax',
@@ -242,7 +255,9 @@ test('scheduled readiness and proxy requests follow the active release', async t
   setCatalog({ [project]: binding });
   assert.equal((await launch()).statusCode, 404);
   assert.equal((await control(visitors('/favicon.ico'))).statusCode, 404);
-  setCatalog({ [project]: publicBinding, other: { ...publicBinding, cookies: [] } });
+  const staticPaths = ['style.css', 'script.js', 'sensitive.css', 'spoofed.css', 'missing.css'].map(name => '/app/assets/' + name);
+  setCatalog({ [project]: { ...publicBinding, browserCache: { maxAgeSeconds: 120, paths: staticPaths } },
+    other: { ...publicBinding, cookies: [] } });
   const count = writes.length;
   const favicon = await control(visitors('/favicon.ico'));
   assert.equal(favicon.statusCode, 200);
@@ -261,6 +276,16 @@ test('scheduled readiness and proxy requests follow the active release', async t
   assert.equal((await control(visitors('/__phm/start', 'POST'))).statusCode, 404);
   assert.equal((await proxy(visitors('/__phm/status'))).statusCode, 404);
   assert.equal(writes.length, count);
+  const maintenance = (mode: string, token = testToken) => control({
+    requestContext: { domainName: host, http: { method: 'POST' } }, rawPath: '/__phm/maintenance',
+    headers: { origin: 'https://' + host, 'x-phm-activation': token, 'x-phm-maintenance': mode },
+  });
+  assert.equal((await maintenance('pause', 'wrong')).statusCode, 403);
+  assert.equal((await maintenance('pause')).statusCode, 200);
+  assert.equal(JSON.parse((await launch()).body).state, 'maintenance');
+  assert.equal(JSON.parse((await start(project, testToken)).body).state, 'maintenance');
+  assert.equal(JSON.parse((await control(visitors('/__phm/project'))).body).state, 'maintenance');
+  assert.equal((await maintenance('resume')).statusCode, 200);
 
   origin.close();
   await once(origin, 'close');
@@ -284,7 +309,26 @@ test('scheduled readiness and proxy requests follow the active release', async t
   assert.deepEqual(publicPage.cookies, ['__Host-demo.sid=fixture; Path=/; HttpOnly; Secure; SameSite=Lax']);
   assert.deepEqual(JSON.parse(Buffer.from(publicPage.body, 'base64').toString()), { cookie: '__Host-demo.sid=allowed' });
   assert.equal((await proxy(visitors('/app', 'POST'))).statusCode, 403);
-  assert.equal((await proxy(visitors('/app', 'GET', 'other'))).headers.location, '/');
+  const navigate = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  assert.equal((await proxy({ ...visitors('/app/detail', 'GET', 'other'), headers: navigate })).headers.location,
+    '/?return=%2Fapp%2Fdetail');
+  assert.equal((await proxy(visitors('/app/assets/style.css', 'GET', 'other'))).statusCode, 503);
+  assert.equal((await control({ ...visitors('/'), rawQueryString: 'return=%2Fapp%2Fdetail' })).headers.location, '/app/detail');
+  assert.equal((await control({ ...visitors('/'), rawQueryString: 'return=%2F%2Fexternal.test%2Fapp' })).headers.location, '/app');
+  for (const path of staticPaths.slice(0, 2)) {
+    const asset: { statusCode: number; headers: Record<string, string | undefined> } = await proxy(visitors(path));
+    assert.equal(asset.statusCode, 200);
+    assert.equal(asset.headers['cache-control'], 'private, max-age=120');
+    assert.equal(asset.headers['x-phm-static-max-age'], undefined);
+  }
+  for (const event of [
+    ...staticPaths.slice(2).map(path => visitors(path)),
+    visitors('/app/assets/unapproved.css'),
+    { ...visitors(staticPaths[0]), headers: { authorization: 'secret' } },
+    { ...visitors(staticPaths[0]), cookies: ['unknown=private'] },
+    { ...visitors(staticPaths[0]), rawQueryString: 'personal=1' },
+    { ...request, rawPath: staticPaths[0] },
+  ]) assert.equal((await proxy(event)).headers['cache-control'], 'no-store');
   setCatalog({});
   assert.equal((await proxy(visitors('/app'))).statusCode, 404);
   setCatalog({ [project]: publicBinding });

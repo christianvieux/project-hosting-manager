@@ -76,11 +76,11 @@ after readiness.
 The legacy host watchdog requests poweroff after 65 minutes. With the
 shared managed host installed, the watchdog checks shared shutdown
 eligibility every minute and bounds prolonged state-read outages. EC2 CPU credits are in Standard mode. The three functions share
-the account's ten regional Lambda executions. API Gateway targets 8 requests/s
-with burst 10 on each app route for page, asset, and API requests. It targets
+the AWS account's regional Lambda concurrency pool. API Gateway targets
+8 requests/s with burst 10 on each app route for page, asset, and API requests. It targets
 1 request/s with burst 2 for launcher/status,
-and 0.1 requests/s with burst 1 for start and stop. The launcher asks the
-operator to wait on API throttling. POST retries remain an operator decision.
+and 0.1 requests/s with burst 1 for start, stop, and maintenance. The
+launcher asks the operator to wait on API throttling. POST retries remain an operator decision.
 These are best-effort limits. Public traffic can exhaust shared Lambda capacity and
 delay the sweep. Each minute brings a fresh sweep. The independent systemd
 watchdog can request local poweroff, which EC2 maps to stop. A host or cloud-init failure before the timer is enabled

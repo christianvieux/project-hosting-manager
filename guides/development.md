@@ -43,16 +43,16 @@ discussions, and incidental tool output.
 
 From the PHM checkout, run `npm run preview:visitor` with Node.js 24.
 The server binds to loopback and uses the production launcher, visitor
-routes, and controller with in-memory state. The Recipes, QuoteFolio, and
-ChapterList hostnames share one simulated EC2 host. The other hostnames
+routes, and controller with in-memory state. The Hello, Sample Notes, and
+Sample Library hostnames share one simulated EC2 host. The other hostnames
 provide isolated scenarios. Application content is simulated. This preview does not use Docker, AWS credentials,
 or application data.
 
 | Preview | Browser URL |
 | --- | --- |
-| Recipes startup | http://127.0.0.1:4173/ |
-| QuoteFolio startup | http://quotefolio.localhost:4173/ |
-| ChapterList startup | http://chapterlist.localhost:4173/ |
+| Hello startup | http://127.0.0.1:4173/ |
+| Sample Notes startup | http://notes.localhost:4173/ |
+| Sample Library startup | http://library.localhost:4173/ |
 | Already running | http://ready.localhost:4173/ |
 | Another demo running | http://busy.localhost:4173/ |
 | Shutting down | http://stopping.localhost:4173/ |
