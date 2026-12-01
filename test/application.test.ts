@@ -42,7 +42,7 @@ test('validates local onboarding while preserving the existing registry shape', 
 
 test('loads the documented example and renders exact, separate Parameter Store grants', async (t) => {
   const root = new URL('../', import.meta.url);
-  const readme = await readFile(new URL('README.md', root), 'utf8');
+  const readme = await readFile(new URL('guides/development.md', root), 'utf8');
   const example = readme.match(/Illustrative[^]*?```json\n([^]*?)\n```/)?.[1];
   assert.ok(example);
   const workspace = await mkdtemp(join(tmpdir(), 'phm-application-policy-'));
