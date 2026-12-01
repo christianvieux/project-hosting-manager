@@ -97,7 +97,7 @@ async function execute(command: string, id: string | undefined, extra: string[])
   }
   if ((command === 'list' || command === 'validate') && id === undefined) {
     const contracts = await localContracts();
-    if (!contracts.length) console.log('No contracts registered. See workspace/README.md.');
+    if (!contracts.length) console.log('No contracts registered. See README.md for setup.');
     for (const { contract } of contracts) console.log(contract.id + ' (' + contract.runtime.mode + ')');
     return;
   }

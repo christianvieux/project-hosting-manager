@@ -9,9 +9,9 @@ available. A fresh checkout and its public guides must work on their own.
 - Use Node.js 24, strict TypeScript, and native APIs where practical. Separate
   validation, execution, and infrastructure. Use argument arrays with shell
   execution disabled. Pin upstream inputs and preserve their history.
-- Keep application files, runtime state, and credentials out of Git. Only
-  `workspace/README.md` and `workspace/.gitignore` belong in Git under
-  `workspace/`. Review applications before running them and honor release blocks.
+- Keep application files, runtime state, and credentials out of Git. The entire
+  `workspace/` directory is ignored. Review applications before running
+  them and honor release blocks.
 - Add focused native Node tests for configuration behavior changes. Review
   registry validation, type checking, tests, formatting, and whitespace,
   including new files. Complete the [final documentation review](guides/development.md#final-documentation-review)

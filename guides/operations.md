@@ -6,6 +6,13 @@ workspace path.
 
 ## Run from the local workspace
 
+PHM starts with an empty catalog and creates directories under the ignored
+`workspace/` as needed. Use `npm run phm -- list` to see registered contracts.
+Keep local runtime data owner-only. The workspace holds contracts in
+`catalog/`, reviewed application files in `packaging/`, release files
+in `artifacts/`, approvals and Console settings in `state/`, and native
+diagnostics in `logs/`.
+
 Start with the shipped example, or put reviewed app files in
 `workspace/packaging/<id>/` and prepare a local contract using the
 [contract reference](contracts.md).
