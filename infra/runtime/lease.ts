@@ -19,6 +19,7 @@ export type Lease = {
   phase: 'idle' | 'active' | 'stopping';
   day: number;
   starts: number;
+  maintenance?: true;
   startedAt?: number;
   lastActivity?: number;
   readyAt?: number;
@@ -65,6 +66,7 @@ export function createController(
     const locked = await store.replace(previous, {
       phase: 'stopping', version: randomUUID(), day: previous?.day ?? 0,
       starts: previous?.starts ?? 0, releaseAfter: now() + stopGrace,
+      ...(previous?.maintenance && { maintenance: true }),
       ...(release && { release }), ...(failure && { failure }),
     });
     if (!locked) return;
@@ -76,8 +78,9 @@ export function createController(
   }
 
   return {
-    async activate(release?: Release): Promise<'accepted' | 'busy'> {
+    async activate(release?: Release): Promise<'accepted' | 'busy' | 'maintenance'> {
       const previous = await store.read();
+      if (previous?.maintenance) return 'maintenance';
       if ((previous && previous.phase !== 'idle') || await compute.state() !== 'stopped') return 'busy';
       const at = now();
       const day = Math.floor(at / (24 * 60 * minute));
@@ -114,6 +117,7 @@ export function createController(
           if (now() >= (previous.releaseAfter ?? 0)) {
             const released = await store.replace(previous, {
               phase: 'idle', version: randomUUID(), day: previous.day, starts: previous.starts,
+              ...(previous.maintenance && { maintenance: true }),
               ...(previous.failure && { failure: previous.failure }),
             });
             if (released) observe({ event: 'lease_idle', starts: previous.starts, day: previous.day });

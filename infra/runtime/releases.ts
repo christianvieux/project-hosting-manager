@@ -1,3 +1,5 @@
+import { displayNamePattern, validBrowserCache, type BrowserCache } from '../../src/visitor-settings.ts';
+
 export const legacyProject = 'company-website';
 const namePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const digestPattern = /^[a-f0-9]{64}$/;
@@ -13,7 +15,9 @@ export function activationIdentity(identity: string, activation: string | undefi
   if (!activation || !activationPattern.test(activation)) throw new Error('Invalid managed activation identity.');
   return `${identity}:${activation}`;
 }
-export type ManagedTarget = { public?: true; release: Release; origin: { identity: string; cookies: readonly string[] } };
+export const projectLabel = (id: string) => id.split(/-+/).map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+
+export type ManagedTarget = { public?: true; displayName?: string; browserCache?: BrowserCache; release: Release; origin: { identity: string; cookies: readonly string[] } };
 type Target = ManagedTarget | { release?: undefined; origin?: undefined };
 
 function object(input: unknown): input is Record<string, unknown> {
@@ -64,8 +68,12 @@ export function loadReleaseCatalog(config: string | undefined, published = false
   const assignedCookies = new Set<string>();
   for (const [project, value] of Object.entries(catalog)) {
     if (!object(value) || Object.hasOwn(value, 'project')) throw new Error('Invalid managed release configuration.');
-    const { public: access, ...binding } = value;
+    const { public: access, displayName, browserCache, ...binding } = value;
     if (access !== undefined && (!published || access !== true)) throw new Error('Invalid public access flag.');
+    if (displayName !== undefined && (!published || typeof displayName !== 'string' || !displayNamePattern.test(displayName))
+        || browserCache !== undefined && (!access || !validBrowserCache(browserCache))) {
+      throw new Error('Invalid managed visitor settings.');
+    }
     const entry = published ? managedRelease({ ...binding, project }) :
       Object.keys(value).length === 2 && typeof value.archiveSha256 === 'string' && validCookies(value.cookies)
         && target({ project, archiveSha256: value.archiveSha256 }, value.cookies);
@@ -74,7 +82,8 @@ export function loadReleaseCatalog(config: string | undefined, published = false
       throw new Error('Invalid managed release configuration.');
     }
     for (const cookie of entry.origin.cookies) assignedCookies.add(cookie);
-    releases.set(project, access ? { ...entry, public: true } : entry);
+    releases.set(project, { ...entry, ...(access && { public: true }),
+      ...(displayName !== undefined && { displayName }), ...(browserCache !== undefined && { browserCache }) });
   }
   return releases;
 }

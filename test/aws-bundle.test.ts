@@ -31,6 +31,10 @@ test('the host bundle extracts with a traversable root when built under umask 07
     const original = await readFile(hostPath);
     const primary = execFileSync('python3', ['-m', 'zipfile', '-l', join(output, 'lambda.zip')], { encoding: 'utf8' });
     assert.doesNotMatch(primary, /release-catalog\.json/);
+    const lambda = join(workspace, 'lambda');
+    execFileSync('python3', ['-m', 'zipfile', '-e', join(output, 'lambda.zip'), lambda]);
+    execFileSync(process.execPath, ['--input-type=module', '-e',
+      'await Promise.all([import("./public.mjs"), import("./routing.mjs"), import("./shared-host.mjs")])'], { cwd: lambda });
     const catalog = { 'sample-app': { archiveSha256: 'a'.repeat(64), cookies: ['sample.sid'] } };
     await writeFile(join(workspace, 'catalog.json'), JSON.stringify(catalog));
     execFileSync(process.execPath, ['infra/prepare.mjs', '--lambda-only', 'catalog.json'], { cwd: workspace });

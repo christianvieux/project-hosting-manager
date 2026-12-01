@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { request } from 'node:http';
 
+import { cacheableAssetPath, type BrowserCache } from '../../src/visitor-settings.ts';
+
+const staticAgeHeader = 'x-phm-static-max-age';
+
 type Headers = Record<string, string | undefined>;
 type GatewayResponse = {
   statusCode: number;
@@ -22,7 +26,7 @@ export type GatewayEvent = {
 export const bodyLimit = 1024 * 1024;
 export const releaseHeader = 'x-phm-release';
 export const appHostHeader = 'x-phm-app-host';
-export type OriginScope = { identity: string; cookies: readonly string[]; originHost?: string; appHost?: string };
+export type OriginScope = { identity: string; cookies: readonly string[]; originHost?: string; appHost?: string; browserCache?: BrowserCache };
 const excluded = new Set([
   'connection', 'transfer-encoding', 'keep-alive', 'upgrade', 'te', 'trailer', 'expect',
   'host', 'content-length', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection',
@@ -51,7 +55,7 @@ function filterHeaders(headers: Headers) {
     && !excluded.has(name) && !connection.has(name) && !name.startsWith('x-forwarded-') && !name.startsWith('x-phm-')));
 }
 
-function appPath(path: string): boolean {
+export function appPath(path: string): boolean {
   return /^\/app(?:\/[a-zA-Z0-9._~-]+)*\/?$/.test(path)
     && !path.split('/').some((segment) => segment === '..' || segment === '.');
 }
@@ -76,16 +80,26 @@ function scopedCookies(cookies: string[] | undefined, names: readonly string[]):
   });
 }
 
-function publicImageAge(event: GatewayEvent, requestHeaders: Headers, responseHeaders: Headers, status: number | undefined,
-  hasCookies: boolean) {
-  if (!['GET', 'HEAD'].includes(event.requestContext.http.method) || event.rawQueryString || requestHeaders.authorization
-    || requestHeaders.range || status !== 200 || hasCookies
-    || !/\.(?:jpe?g|png|webp|avif|gif)$/.test(event.rawPath)
-    || !/^image\/(?:jpeg|png|webp|avif|gif)$/i.test(responseHeaders['content-type'] ?? '')
-    || /(?:^|,)\s*(?:cookie|authorization|\*)\s*(?:,|$)/i.test(responseHeaders.vary ?? '')) return 0;
-  const policy = /^public,\s*max-age=([0-9]{1,5})$/i.exec(responseHeaders['cache-control'] ?? '');
-  return policy ? Math.min(Number(policy[1]), 3600) : 0;
+function publicAge(policy: string | undefined) {
+  const age = /^public,\s*max-age=([0-9]{1,9})$/i.exec(policy ?? '');
+  return age ? Number(age[1]) : 0;
 }
+
+function cacheCandidate(event: GatewayEvent, requestHeaders: Headers, responseHeaders: Headers,
+  status: number | undefined, hasCookies: boolean) {
+  return ['GET', 'HEAD'].includes(event.requestContext.http.method) && !event.rawQueryString
+    && requestHeaders.authorization === undefined && requestHeaders.cookie === undefined && !event.cookies?.length
+    && requestHeaders.range === undefined && status === 200 && !hasCookies
+    && !/(?:^|,)\s*(?:cookie|authorization|\*)\s*(?:,|$)/i.test(responseHeaders.vary ?? '');
+}
+
+const staticTypes: Record<string, RegExp> = {
+  css: /^text\/css$/i,
+  js: /^(?:text|application)\/(?:java|ecma)script$/i,
+  mjs: /^(?:text|application)\/(?:java|ecma)script$/i,
+  woff: /^font\/woff$/i, woff2: /^font\/woff2$/i,
+  ttf: /^font\/ttf$/i, otf: /^font\/otf$/i,
+};
 
 export async function forward(
   event: GatewayEvent, hostname: string, port: number, onFailure?: (reason: string) => void, scope?: OriginScope,
@@ -96,7 +110,7 @@ export async function forward(
   const body = Buffer.from(event.body ?? '', event.isBase64Encoded ? 'base64' : 'utf8');
   if (body.length > bodyLimit) return json(413, { error: 'request too large' });
   const headers = filterHeaders(event.headers ?? {});
-  const imageRequest = { authorization: headers.authorization, range: headers.range };
+  const incomingHeaders = Object.fromEntries(Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
   headers.host = scope?.originHost ?? event.requestContext.domainName;
   headers['x-forwarded-proto'] = 'https';
   if (event.cookies?.length) headers.cookie = event.cookies.join('; ');
@@ -149,8 +163,21 @@ export async function forward(
             const policy = responseHeaders[key];
             responseHeaders[key] = policy ? `${policy}, worker-src 'none'` : "worker-src 'none'";
           }
-          const age = privateOrigin || scope?.originHost ? publicImageAge(event, imageRequest, responseHeaders, response.statusCode,
-            Boolean(cookies?.length)) : 0;
+          let age = 0;
+          if ((privateOrigin || scope?.originHost) && cacheCandidate(event, incomingHeaders, responseHeaders,
+            response.statusCode, Boolean(cookies?.length))) {
+            const mime = responseHeaders['content-type']?.split(';', 1)[0].trim() ?? '';
+            const originAge = publicAge(responseHeaders['cache-control']);
+            if (/\.(?:jpe?g|png|webp|avif|gif)$/.test(path) && /^image\/(?:jpeg|png|webp|avif|gif)$/i.test(mime)) {
+              age = Math.min(originAge, 3600);
+            } else if (cacheableAssetPath.test(path) && staticTypes[path.split('.').at(-1)!]?.test(mime)) {
+              if (privateOrigin && originAge) responseHeaders[staticAgeHeader] = String(originAge);
+              const internalAge = response.headers[staticAgeHeader];
+              if (scope?.browserCache?.paths.includes(path) && typeof internalAge === 'string' && /^[0-9]{1,9}$/.test(internalAge)) {
+                age = Math.min(scope.browserCache.maxAgeSeconds, Number(internalAge));
+              }
+            }
+          }
           const cacheControl = age ? (privateOrigin ? 'public' : 'private') + ', max-age=' + age : 'no-store';
           resolve({
             statusCode: response.statusCode ?? 502,

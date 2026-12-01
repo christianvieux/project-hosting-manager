@@ -52,6 +52,7 @@ test('loads the documented example and renders exact, separate Parameter Store g
   await Promise.all([
     cp(new URL('src/catalog.ts', root), join(workspace, 'src/catalog.ts')),
     cp(new URL('src/config.ts', root), join(workspace, 'src/config.ts')),
+    cp(new URL('src/visitor-settings.ts', root), join(workspace, 'src/visitor-settings.ts')),
     cp(new URL('src/paths.ts', root), join(workspace, 'src/paths.ts')),
     cp(new URL('infra/iam/application-policy.mjs', root), join(workspace, 'infra/iam/application-policy.mjs')),
     writeFile(join(registry, 'example-app.json'), example),

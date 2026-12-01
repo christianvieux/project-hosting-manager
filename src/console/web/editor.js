@@ -150,6 +150,7 @@ export function editorForm(draft, callbacks) {
     return [
       group('Application identity', line(
         field('id', 'Application ID', 'Names the app in the registry and its URLs. Use up to 63 lowercase letters, digits, or internal hyphens.', { disabled: Boolean(draft.fingerprint) }),
+        field('displayName', 'Display name', 'Optional name for the production launchers and Console. The application ID is used as a fallback.', { optional: true }),
         field('version', 'Contract version', 'PHM currently supports version 1.', { type: 'number' }))),
       list('sources', 'Source repository', 'Pin up to 8 repositories. Supply at least one without a local runtime entry. The first pin identifies the release source.',
         'Add source repository', () => ({ url: '', commit: '' }), path => line(
@@ -211,7 +212,12 @@ export function editorForm(draft, callbacks) {
         field('lifecycle.maxRuntimeMinutes', 'Maximum runtime (minutes)', 'Hard limit of 1–60 minutes for native and managed AWS sessions.', { type: 'number', min: 1, max: 60 }),
         field('lifecycle.stopSeconds', 'Graceful stop (seconds)', 'Time to exit gracefully before forced shutdown. Use 1–30 seconds.', { type: 'number', min: 1, max: 30 }),
         field('routing.path', 'Application path', 'Base URL path. Choose / locally or /app for managed production.', { values: ['/', '/app'] })),
-      strings('routing.cookies', 'Forwarded cookies', 'Up to 8 unique names. Releases with visitor access require __Host- names.', 8, 'Cookie name', '__Host-hello_session')),
+      strings('routing.cookies', 'Forwarded cookies', 'Up to 8 unique names. Releases with visitor access require __Host- names.', 8, 'Cookie name', '__Host-hello_session'),
+      callbacks.showProduction && toggle('Cache reviewed public assets', value.routing?.browserCache !== undefined, checked =>
+        set('routing.browserCache', checked ? { maxAgeSeconds: 300, paths: [] } : undefined)),
+      value.routing?.browserCache && group('Public assets',
+        field('routing.browserCache.maxAgeSeconds', 'Browser cache lifetime (seconds)', 'Use 1–3,600 seconds.', { type: 'number', min: 1, max: 3600 }),
+        strings('routing.browserCache.paths', 'Reviewed public asset paths', 'Use exact /app paths for public CSS, JavaScript, or fonts.', 32, 'Asset path', '/app/assets/site.a1b2c3.css'))),
       callbacks.showProduction && (isDocker || value.release !== undefined) && advanced('Production archive and settings',
         toggle('Include archive metadata', value.release !== undefined, checked =>
           set('release', checked ? { archiveSha256: '', bytes: '' } : undefined)),

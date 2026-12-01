@@ -43,7 +43,7 @@ test('passive visitor requests cannot reserve a lease and a ready release opens 
   const project = 'recipe-app';
   const entry = loadReleaseCatalog(JSON.stringify({ [project]: {
     public: true, archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
-    cookies: [], maxRuntimeMinutes: 60, idleTimeoutMinutes: 20,
+    displayName: 'Recipes & Ideas', cookies: [], maxRuntimeMinutes: 60, idleTimeoutMinutes: 20,
   } }), true).get(project)!;
   let now = 2000;
   let lease: Lease | undefined;
@@ -64,7 +64,7 @@ test('passive visitor requests cannot reserve a lease and a ready release opens 
     visit({ requestContext: { domainName: host, http: { method } }, rawPath, headers: extra }, project);
   const prefetch = await request('GET', '/', { 'sec-purpose': 'prefetch' });
   assert.equal(prefetch.statusCode, 200);
-  assert.match(prefetch.body, /<h1 id="project-name">Recipes<\/h1>/);
+  assert.match(prefetch.body, /<h1 id="project-name">Recipes &amp; Ideas<\/h1>/);
   assert.match(prefetch.body, /"state":"sleeping"/);
   assert.match(prefetch.body, /href="data:image\/svg/);
   const favicon = await request('GET', '/favicon.ico');

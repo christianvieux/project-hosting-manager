@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { displayNamePattern, validBrowserCache, type BrowserCache } from './visitor-settings.ts';
 import { dataDirectory, storageDirectory } from './paths.ts';
 
 export const idPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -20,12 +21,13 @@ type Service = {
 export type Contract = {
   version: 1;
   id: string;
+  displayName?: string;
   sources: Source[];
   services: Service[];
   runtime: { mode: 'docker' | 'native'; driver?: Runnable };
   environment: { required: string[]; secrets: { name: string; parameter: string; local: boolean }[] };
   lifecycle: { idleTimeoutMinutes: number; maxRuntimeMinutes: number; stopSeconds: number };
-  routing: { path: string; cookies: string[] };
+  routing: { path: string; cookies: string[]; browserCache?: BrowserCache };
   release?: { archiveSha256: string; bytes: number; production?: { manifestSha256: string; settings: Record<string, string>; network?: NetworkPolicy; storage?: { persistent: true } } };
 };
 
@@ -53,7 +55,7 @@ function distinct<T>(values: T[], field: string): T[] {
 }
 
 export function validateContract(input: unknown): Contract {
-  const value = record(input, ['version', 'id', 'sources', 'services', 'runtime', 'environment', 'lifecycle', 'routing', 'release'], 'contract');
+  const value = record(input, ['version', 'id', 'displayName', 'sources', 'services', 'runtime', 'environment', 'lifecycle', 'routing', 'release'], 'contract');
   if (value.version !== 1) invalid('version');
   const id = match(value.id, idPattern, 'id');
   const sources = list(value.sources, 8, (input, index) => {
@@ -116,7 +118,9 @@ export function validateContract(input: unknown): Contract {
   distinct([...required, ...secrets.map(s => s.name)], 'environment');
   const lifecycle = record(value.lifecycle, ['idleTimeoutMinutes', 'maxRuntimeMinutes', 'stopSeconds'], 'lifecycle');
   const max = size(lifecycle.maxRuntimeMinutes, 1, 60, 'lifecycle.maxRuntimeMinutes');
-  const routing = record(value.routing, ['path', 'cookies'], 'routing');
+  const routing = record(value.routing, ['path', 'cookies', 'browserCache'], 'routing');
+  const browserCache = routing.browserCache;
+  if (browserCache !== undefined && !validBrowserCache(browserCache)) invalid('routing.browserCache');
   const release = value.release === undefined ? undefined : record(value.release, ['archiveSha256', 'bytes', 'production'], 'release');
   if (release && runtime.mode !== 'docker') invalid('release');
   const production = release?.production === undefined ? undefined : record(release.production, ['manifestSha256', 'settings', 'network', 'storage'], 'release.production');
@@ -150,11 +154,13 @@ export function validateContract(input: unknown): Contract {
   const storage = production?.storage === undefined ? undefined : record(production.storage, ['persistent'], storageField);
   if (storage && storage.persistent !== true) invalid(storageField + '.persistent');
   return {
-    version: 1, id, sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
+    version: 1, id,
+    ...(value.displayName !== undefined && { displayName: match(value.displayName, displayNamePattern, 'displayName') }),
+    sources, services, runtime: { mode: runtime.mode, ...(entry && { driver: entry }) },
     environment: { required, secrets },
     lifecycle: { maxRuntimeMinutes: max, idleTimeoutMinutes: size(lifecycle.idleTimeoutMinutes, 1, Math.min(max, 20), 'lifecycle.idleTimeoutMinutes'),
       stopSeconds: size(lifecycle.stopSeconds, 1, 30, 'lifecycle.stopSeconds') },
-    routing: { path: match(routing.path, /^\/(?:app)?$/, 'routing.path'),
+    routing: { ...(browserCache && { browserCache }), path: match(routing.path, /^\/(?:app)?$/, 'routing.path'),
       cookies: distinct(list(routing.cookies, 8, v => match(v, /^[A-Za-z0-9_.-]{1,80}$/, 'routing.cookies'), 'cookies'), 'routing.cookies') },
     ...(release && { release: { archiveSha256: match(release.archiveSha256, shaPattern, 'release.archiveSha256'),
       bytes: size(release.bytes, 1, 512 * 1024 * 1024, 'release.bytes'),

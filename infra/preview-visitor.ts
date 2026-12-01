@@ -13,22 +13,22 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535 || process.argv.lengt
   throw new Error('Usage: npm run preview:visitor -- [port from 1024 to 65535]');
 }
 const page = await readFile(new URL('./runtime/visitor.html', import.meta.url), 'utf8');
-const projectIds = ['recipe-app', 'famous-quotes', 'chapterlist'];
+const projectIds = ['hello-web', 'sample-notes', 'sample-library'];
 const catalog = loadReleaseCatalog(JSON.stringify(Object.fromEntries(projectIds.map(id => [id, {
   public: true, archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64), cookies: [],
   idleTimeoutMinutes: 20, maxRuntimeMinutes: 60,
 }]))), true);
 const hosts = new Map([
-  [address, { project: 'recipe-app', scenario: 'start' }],
-  ['localhost', { project: 'recipe-app', scenario: 'start' }],
-  ['recipes.localhost', { project: 'recipe-app', scenario: 'start' }],
-  ['quotefolio.localhost', { project: 'famous-quotes', scenario: 'start' }],
-  ['chapterlist.localhost', { project: 'chapterlist', scenario: 'start' }],
-  ['ready.localhost', { project: 'recipe-app', scenario: 'ready' }],
-  ['busy.localhost', { project: 'famous-quotes', scenario: 'busy' }],
-  ['stopping.localhost', { project: 'chapterlist', scenario: 'stopping' }],
-  ['failure.localhost', { project: 'chapterlist', scenario: 'failure' }],
-  ['timeout.localhost', { project: 'recipe-app', scenario: 'timeout' }],
+  [address, { project: 'hello-web', scenario: 'start' }],
+  ['localhost', { project: 'hello-web', scenario: 'start' }],
+  ['hello.localhost', { project: 'hello-web', scenario: 'start' }],
+  ['notes.localhost', { project: 'sample-notes', scenario: 'start' }],
+  ['library.localhost', { project: 'sample-library', scenario: 'start' }],
+  ['ready.localhost', { project: 'hello-web', scenario: 'ready' }],
+  ['busy.localhost', { project: 'sample-notes', scenario: 'busy' }],
+  ['stopping.localhost', { project: 'sample-library', scenario: 'stopping' }],
+  ['failure.localhost', { project: 'sample-library', scenario: 'failure' }],
+  ['timeout.localhost', { project: 'hello-web', scenario: 'timeout' }],
 ]);
 let sharedRow: HostRow | undefined;
 const sharedStore: HostStore = {
@@ -88,7 +88,7 @@ const apps = new Map(await Promise.all([...hosts].map(async ([hostname, { projec
     };
     const visitor = createVisitor(page, async () => status(), async () => entry, async release => {
       const result = await sharedPreview.activate({ ...release,
-        resources: { memoryMiB: 192, outbound: project !== 'chapterlist', persistent: project === 'chapterlist' } });
+        resources: { memoryMiB: 192, outbound: project !== 'sample-library', persistent: project === 'sample-library' } });
       const lease = projectLease(sharedRow, project);
       if (result === 'accepted' && lease?.activation && lease.readyAt === undefined && !staged.has(lease.activation)) {
         const activation = lease.activation;
@@ -139,7 +139,7 @@ const apps = new Map(await Promise.all([...hosts].map(async ([hostname, { projec
     stop: async () => { hostState = 'stopped'; },
   }, clock);
   if (scenario === 'ready' || scenario === 'busy' || scenario === 'stopping') {
-    const active = scenario === 'busy' ? catalog.get('recipe-app')! : entry;
+    const active = scenario === 'busy' ? catalog.get('hello-web')! : entry;
     await controller.activate(active.release);
     if (scenario === 'stopping') await controller.shutdown();
   }

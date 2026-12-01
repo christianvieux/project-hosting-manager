@@ -7,7 +7,7 @@ import { isLive, managedStartupUpdate, recordReadyOrActivity } from '../infra/ru
 import { activationIdentity, releaseIdentity, type Release } from '../infra/runtime/releases.ts';
 import { releaseHeader } from '../infra/runtime/routing.ts';
 import { acknowledgeCleanup, appStore, availableCapacity, createSharedController, defaultCapacity,
-  projectLease, reservation, shared, type Capacity, type HostRow, type HostStore } from '../infra/runtime/shared-host.ts';
+  projectLease, reservation, setMaintenance, shared, type Capacity, type HostRow, type HostStore } from '../infra/runtime/shared-host.ts';
 
 const minute = 60_000;
 const first = { project: 'recipes', archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
@@ -258,4 +258,36 @@ test('the two proxy hops allow browser-only caching for explicitly public raster
   ] as const) {
     assert.equal((await fetchImage(path, options)).headers['cache-control'], 'no-store', path + JSON.stringify(options));
   }
+});
+
+
+test('maintenance fences a concurrent reservation and cancels queued restarts across cleanup', async () => {
+  const f = fixture();
+  const activate = f.activate(first);
+  await setMaintenance(f.store, true);
+  assert.equal(await activate, 'maintenance');
+  assert.equal(f.counts().starts, 0);
+  await setMaintenance(f.store, false);
+  assert.equal(await f.activate(first), 'accepted');
+  assert.equal(await f.activate(second), 'accepted');
+  await f.ready(second);
+  assert.equal(await f.activate(first, true), 'accepted');
+  assert.ok(f.host().apps[first.project].restart);
+  await setMaintenance(f.store, true);
+  assert.equal(f.host().apps[first.project].restart, undefined);
+  assert.equal(await f.activate(second, true), 'maintenance');
+  assert.equal(f.host().apps[second.project].phase, 'active');
+  await f.shutdown(second.project);
+  await f.clean(first.project);
+  await f.clean(second.project);
+  f.clockAdvance(minute);
+  await f.sweep();
+  f.state('stopped');
+  f.clockAdvance(minute);
+  await f.sweep();
+  assert.equal(f.host().phase, 'idle');
+  assert.equal(f.host().maintenance, true);
+  assert.equal(await f.activate(first), 'maintenance');
+  await setMaintenance(f.store, false);
+  assert.equal(await f.activate(first), 'accepted');
 });

@@ -200,6 +200,7 @@ locals {
   routes = merge({
     "GET /"                                          = "control"
     "POST /__phm/start"                              = "control"
+    "POST /__phm/maintenance"                        = "control"
     "POST /__phm/stop"                               = "control"
     "GET /__phm/status"                              = "proxy"
     "ANY /app"                                       = "proxy"
