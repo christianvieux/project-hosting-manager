@@ -30,6 +30,15 @@ in both tracked and new files. Follow the approval boundaries in
 [AGENTS.md](../AGENTS.md). See the [AWS runbook](../infra/README.md#local-verification)
 for Terraform validation with a mock provider.
 
+## Final documentation review
+
+Before publishing, review the full diff, including new files, comments, and
+tests. Review commit messages, pull requests, and release notes for the
+problem, change, design reason, and checks that actually ran. Check commands,
+links, and examples against the implementation. State relevant verification
+limits, preserve credits and authorship, and remove private paths, approval
+discussions, and incidental tool output.
+
 ## Preview the public visitor launcher
 
 From the PHM checkout, run `npm run preview:visitor` with Node.js 24.

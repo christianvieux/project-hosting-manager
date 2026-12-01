@@ -374,7 +374,9 @@ journalctl -b -u phm-managed.service --no-pager
 Compute launch and lease retrieval are included in the host's
 `compute_runtime` time. Cache hits skip archive retrieval and full
 verification. Secret retrieval, network setup, and storage preparation
-run concurrently. Use total configuration time for the critical path.
+can overlap. The host runs short AWS CLI calls one at a time to reduce
+CPU contention. The total configuration time shows how long the app waited
+before it could start.
 Application logs are disabled for releases declaring secrets.
 
 For browser asset errors, keep the failed path, response status, response
@@ -386,9 +388,10 @@ Check EC2 CPU utilization and `CPUCreditBalance` separately from HTTP
 throttling. A verified image hit avoids archive work, and the host can
 still run out of CPU credits under repeated starts.
 
-For image-heavy releases, verify reuse rights and availability before using
-a direct publisher URL. Keep the reviewed bundled asset as a fallback and
-defer below-the-fold images. The visitor proxy accepts an explicit
+For external images, verify reuse rights and availability before adding a
+direct HTTPS source. Load the image from that source and use descriptive
+text or omit the image if it is unavailable. Keep external copies out of
+the release archive. The visitor proxy accepts an explicit
 `Cache-Control: public, max-age=…` on eligible raster responses and emits a
 browser-only policy capped at one hour. HTML, API responses, the shared
 operator route, and cookie-bearing responses keep their existing no-store

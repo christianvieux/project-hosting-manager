@@ -21,9 +21,10 @@ launcher. A public project hostname can launch its approved application.
 API Gateway serves the launcher while EC2 is off. The Lambda control plane
 stores a versioned `host` item in the existing DynamoDB table. In shared mode
 this contains the host phase, capacity budget, and independent application
-sessions. A conditional write reserves the application and, for the first
-admission, fences the EC2 start. Repeat requests for the same revision reuse
-the reservation. A session keeps the selected contract and archive digests,
+sessions. The controller reserves space only if the record is still current.
+The first successful reservation claims the host startup so competing requests
+cannot start it again. Repeat requests for the same revision reuse the
+reservation. A session keeps the selected contract and archive digests,
 cookie policy, resource metadata, and lifecycle limits for that activation.
 
 The managed host polls the record and starts one worker per activation.
@@ -34,8 +35,8 @@ and activates the replacement after cleanup. Publication and rollback update
 future selections. Unpublishing closes the public route for that app.
 
 The one-minute sweep expires individual sessions and retries uncertain compute
-operations. The last cleanup makes EC2 eligible for shutdown. The same
-conditional record write fences shutdown against new admissions. A cleanup
+operations. The last cleanup makes EC2 eligible for shutdown. Changing the
+host record to stopping prevents new reservations during shutdown. A cleanup
 that remains unresolved after two minutes can trigger a host stop once all
 other sessions have ended. An independent guest timer checks the same rules
 and requests poweroff after 65 minutes without a successful check or a
@@ -71,10 +72,11 @@ reserves its Docker memory limit, 24 MiB for its bridge, and another 72 MiB
 when it uses outbound relays. CPU reservations are 0.55 vCPU per app and
 0.125 vCPU per outbound relay, including the corresponding host-side work.
 Docker caps the app at 0.5 vCPU and the relay container at 0.1 vCPU. The
-default host budget is 640 MiB, 1.9 vCPU, and 3 GiB of work space, leaving
-guest and Docker headroom. Capacity counts starting, ready, and stopping
-applications. Older catalog entries reserve the full managed profile until
-republished.
+default budget is 1,408 MiB on t3.small and 640 MiB on t3.micro. Both use
+a budget of 1.9 vCPU and 3 GiB of working space. These limits leave room
+for the operating system and Docker. Capacity counts starting, ready, and
+stopping applications. Older catalog entries reserve the full managed
+profile until republished.
 
 The managed host verifies the exact contract against the release metadata.
 It verifies an archive, image, and source pin on a cache miss. Owner-only
