@@ -11,6 +11,7 @@ supplies the defaults documented below.
 | --- | --- | --- |
 | `version` | Yes | Integer `1`. |
 | `id` | Yes | 1–63 lowercase letters, digits, or internal hyphens. Example `hello-web`. Must match the catalog filename. |
+| `displayName` | Optional | Up to 80 characters for the production launchers and Console. PHM uses a readable form of the application ID when omitted. |
 | `sources` | Yes | Array of up to eight source pins. It can be empty when a reviewed driver is present. Production uses the first pin as the expected OCI source label and revision. |
 | `sources[].url` | Per source | HTTPS repository URL, with a path and without credentials, query, or fragment. Example `https://github.com/example-org/hello`. |
 | `sources[].commit` | Per source | Full 40-character lowercase hexadecimal Git commit. |
@@ -36,6 +37,32 @@ supplies the defaults documented below.
 | `services[].health.status` | With health | Exact HTTP status from 200 to 599. Example `200`. |
 | `routing.path` | Yes | `/` or `/app`. Managed production requires `/app`. |
 | `routing.cookies` | Yes | Up to eight distinct forwarded cookie names, each 1–80 letters, digits, dots, underscores, or hyphens. Public releases require the `__Host-` prefix. Use `[]` if unused. |
+
+Set `routing.browserCache` to opt in for explicitly reviewed, public assets.
+Omit the field to disable CSS, JavaScript, and font caching. Use up to
+32 exact application paths and a lifetime of 1–3,600 seconds.
+
+```json
+{
+  "path": "/app",
+  "cookies": [],
+  "browserCache": {
+    "maxAgeSeconds": 300,
+    "paths": ["/app/assets/site.a1b2c3.css", "/app/assets/main.d4e5f6.js", "/app/assets/site.woff2"]
+  }
+}
+```
+
+Only list assets whose bytes are public and independent of the visitor or
+session. The origin must return a matching static media type and an explicit
+`Cache-Control: public, max-age=N` with a positive age. PHM uses the smaller
+of the two ages and emits a private browser cache policy. Query strings,
+credentials, cookies, ranged requests, and responses other than HTTP 200
+are excluded. Use filenames that change with the content so that a new
+release's HTML can reference the new bytes immediately. A browser can keep
+a previously cached URL until its age expires, including after disabling
+the policy or unpublishing. Reapprove and republish changes to the cache
+policy. The change requires the corresponding managed host and proxy versions.
 
 ## Settings, secrets, and lifecycle
 

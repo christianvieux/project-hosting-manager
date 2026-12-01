@@ -77,10 +77,9 @@ runs a database query or ping.
 
 The log viewer can refresh a bounded tail, filter it by text, copy the
 visible lines, and poll while the page is visible. Runtimes that may expose
-private configuration keep the local operator restriction. QuoteFolio's
-reviewed Docker adapter exposes only its allowlisted application events
-from the owned, matching-image container. Docker can remove logs when a
-container exits.
+private configuration keep the local operator restriction. Reviewed legacy
+adapters can provide allowlisted events from a verified container. Docker
+can remove logs when a container exits.
 
 Each environment's **Activity** page tracks its operations across browser
 refreshes and records interrupted console operations. Notifications link to
@@ -121,6 +120,7 @@ take precedence over saved settings.
 | Lease and catalog table | `PHM_LEASE_TABLE` | `phm-prototype-lease` |
 | EC2 instance | `PHM_INSTANCE_ID` | Instance ID from the deployed stack |
 | Launcher URL | `PHM_LAUNCHER_URL` | `https://demo.example.com` |
+| Activation token file | `PHM_ACTIVATION_TOKEN_FILE` | Absolute path to the existing owner-only token file |
 | Project domain | `PHM_PROJECT_DOMAIN` | `projects.example.com` |
 
 Choose **Check production** to verify identity, the managed catalog, and the
@@ -133,11 +133,20 @@ require `dynamodb:GetItem` scoped to the corresponding rows. Host state requires
 `ec2:DescribeInstances`. Publication requires separate, scoped writes.
 [Deployment policies](../infra/iam/README.md)
 
-For administrative activation and shutdown, launch with both
-`PHM_LAUNCHER_URL` and `PHM_ACTIVATION_TOKEN_FILE` in the terminal. The latter
-is an absolute path to an owner-only regular file containing the existing
-64-character lowercase hex token. The console sends it from the local server
-only to the exact configured launcher origin.
+For administrative controls, save the launcher URL and activation token
+file together in **AWS → Settings**, then restart the Console. Keep the
+existing 64-character lowercase hex token in an owner-only regular file
+with mode `0600`. Enter its path in Settings. The local Console server
+reads the file and sends its contents exclusively to the configured HTTPS
+launcher origin. When overriding the token path from the environment,
+supply the launcher origin through the environment as well. A launcher
+override for a different origin requires its own token file override.
+
+In **AWS → Applications**, use **Pause activations** to start maintenance
+and **Resume activations** to reopen access. Active sessions can still
+report status and shut down. Pausing cancels queued restarts and blocks
+new visitor and operator activations. For disabled production controls,
+hover or focus the control to read its reason.
 
 ## Publish a release
 

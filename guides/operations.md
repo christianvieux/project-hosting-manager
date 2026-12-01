@@ -251,6 +251,17 @@ To revert the resize, use `host_instance_type = "t3.micro"` in a separate
 reviewed in-place plan with the host stopped. The default application
 memory budget returns to 640 MiB.
 
+### Pause production activations
+
+With launcher authorization configured, use
+`npm run phm -- production-pause` to close admission on the configured
+installation. PHM cancels queued restarts in the same conditional lease
+update. Reservations already accepted can complete. Use the usual
+application or global shutdown controls to drain active sessions.
+Status remains available, and host shutdown still follows the normal
+lifecycle. Use `npm run phm -- production-resume` explicitly when ready.
+Resuming makes new requests eligible and leaves canceled restarts canceled.
+
 ### Update, roll back, or unpublish
 
 To update, run `register <contract-file> --replace`, validate and approve
@@ -295,12 +306,17 @@ anonymous visitor launches are approved. A ready release opens directly.
 Opening a stopped demo in a visible browser submits a same-origin launch
 POST. **Start demo** remains available when the application can start.
 GET and HEAD requests, link previews that do not run a visible page,
-and status checks do not reserve the host. The launcher follows recorded
-startup stages and elapsed time, shares recent status and launch attempts
+and status checks do not reserve the host. Returning to an expired
+application URL in the browser opens the launcher.
+After startup, PHM returns the visitor to the application path. Query
+parameters and form submissions are excluded from this recovery flow.
+The launcher follows recorded startup stages and elapsed time, shares recent status and launch attempts
 across tabs on the same hostname, and opens the app on readiness. A full
-host keeps serving its active applications. Status checks preserve their
-deadlines. Use the [local preview](development.md#preview-the-public-visitor-launcher)
-before rollout.
+host keeps serving its active applications. Status checks and assets served
+from browser cache leave session deadlines unchanged. A background tab
+extends idle time only when it makes a successful application request that
+reaches PHM. Maximum runtime still applies. Use the
+[local preview](development.md#preview-the-public-visitor-launcher) before rollout.
 The environment uses a wildcard project-domain API mapping and one wildcard
 DNS CNAME, such as `*.projects.example.com`. An approved release published
 under the ID `hello-docker` opens at `hello-docker.projects.example.com`.
@@ -310,6 +326,17 @@ icon at `/favicon.ico` on published project hosts. Use relative links under
 `__Host-` cookies with `Secure; HttpOnly; Path=/`, a suitable SameSite
 policy, and host-only scope. Verify the route and cookies over HTTPS.
 [Domain setup](../infra/README.md#enable-public-project-domains)
+
+### Portfolio integration
+
+A portfolio can read `GET /__phm/projects/<id>` from the configured launcher
+using the installation's configured status origin. Use the public project
+URL for navigation. Status and previews leave the host asleep. The
+project's visible launcher submits a same-origin POST when startup is
+available. For future prewarming, use an explicitly enabled application
+and a short-lived, single-use admission grant from a trusted portfolio
+backend. Such an endpoint would need its own throttle, existing capacity
+and maintenance checks, and a budget for speculative starts.
 
 ## Preserve application data
 
@@ -380,7 +407,8 @@ before it could start.
 Application logs are disabled for releases declaring secrets.
 
 For browser asset errors, keep the failed path, response status, response
-headers, and timestamp. Match the minute against API Gateway `4xx`,
+headers, body, timestamp, and API Gateway request ID. The proxy records the
+request ID on origin failures. Match the minute against API Gateway `4xx`,
 `5xx`, and integration latency, and against proxy Lambda
 `ConcurrentExecutions`, `Throttles`, and `Duration`. Compare failures
 with single requests for the same assets through the public route.
@@ -395,8 +423,9 @@ the release archive. The visitor proxy accepts an explicit
 `Cache-Control: public, max-age=…` on eligible raster responses and emits a
 browser-only policy capped at one hour. HTML, API responses, the shared
 operator route, and cookie-bearing responses keep their existing no-store
-policy. Compare cold and warm Chromium navigation before requesting any
-capacity or delivery changes.
+policy. Use the [contract policy](contracts.md#services-and-routing) to
+opt in for reviewed CSS, scripts, and fonts. Compare cold and warm
+Chromium navigation before requesting capacity or delivery changes.
 
 Use the [production recovery runbook](../infra/README.md#read-only-diagnostics)
 for scoped AWS diagnostics.
