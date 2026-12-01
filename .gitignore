@@ -19,3 +19,5 @@ activation-token.*
 *.tfvars.json
 *.tfbackend
 /infra/*.rendered.json
+
+/workspace/
