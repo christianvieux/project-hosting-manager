@@ -334,8 +334,8 @@ POST. **Start demo** remains available when the application can start.
 GET and HEAD requests, link previews that do not run a visible page,
 and status checks do not reserve the host. Returning to an expired
 application URL in the browser opens the launcher.
-After startup, PHM returns the visitor to the application path. Query
-parameters and form submissions are excluded from this recovery flow.
+After startup, PHM returns the visitor to the application path with its query
+parameters. A form submission requires a new action by the visitor.
 The launcher follows recorded startup stages and elapsed time, shares recent status and launch attempts
 across tabs on the same hostname, and opens the app on readiness. A full
 host keeps serving its active applications. Status checks and assets served
@@ -389,12 +389,11 @@ once and reads the shared session record at most once. Polling leaves host
 admission and idle deadlines untouched.
 
 Use the public project URL for navigation. Status and previews leave the
-host asleep. The
-project's visible launcher submits a same-origin POST when startup is
-available. For future prewarming, use an explicitly enabled application
-and a short-lived, single-use admission grant from a trusted portfolio
-backend. Such an endpoint would need its own throttle, existing capacity
-and maintenance checks, and a budget for speculative starts.
+host asleep. The project's visible launcher submits a same-origin POST when
+startup is available. For future prewarming, use an explicitly enabled
+application and a short-lived, single-use admission grant from a trusted
+portfolio backend. Such an endpoint would need its own throttle, existing
+capacity and maintenance checks, and a budget for speculative starts.
 
 ## Preserve application data
 
