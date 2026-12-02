@@ -356,12 +356,37 @@ policy, and host-only scope. Verify the route and cookies over HTTPS.
 ### Portfolio integration
 
 A portfolio can read `GET /__phm/projects/<id>` from the configured launcher
-using the installation's configured status origin. For several cards, send one
-`GET /__phm/projects?ids=notes-app,library` with up to 20 distinct catalog IDs.
+over HTTPS. For several cards, send one
+`GET /__phm/projects?ids=notes-app,library` with 1 to 20 distinct catalog IDs.
+Keep those IDs in the portfolio's project data even when the public hostnames
+use aliases. The response preserves the requested order.
 The response is `{"projects":[{"project":"notes-app","state":"sleeping","url":"https://notes.projects.example.com/"},{"project":"library","state":"not_published"}]}`.
 Each entry uses the same state and optional fields as the single-project
-response, including the preferred visitor `url` for a public release. Both routes only read the catalog and session record. A failed
-request leaves the current state unknown. Only `online` confirms readiness.
+response, including the preferred visitor `url` for a public release.
+
+Set Terraform's `project_status_origin` to the exact HTTPS origin of the
+portfolio and enable public projects. The launcher sends
+`Access-Control-Allow-Origin` for that origin and `Vary: Origin`. Use a plain
+GET with `credentials: 'omit'` and no custom headers. A preview on a different
+origin needs a configuration that allows its origin to read the response.
+
+| State | Meaning |
+| --- | --- |
+| `online` | The matching release passed readiness and has a live session. |
+| `sleeping` | The published project can be launched. |
+| `starting` | Startup is in progress. The response can include `stage`, `startedAt`, and `asOf`. |
+| `stopping` | The application session or shared host is shutting down. |
+| `busy` | A different release or application holds the matching runtime slot. |
+| `capacity` | The shared host cannot reserve resources for this project. |
+| `maintenance` | The operator has paused new activations. |
+| `unavailable` | The application failed or timed out. `reason` can be `startup_failed` or `startup_timeout`, and `releasing` can report pending cleanup. |
+| `not_published` | The ID has no public release. |
+
+Timestamps are Unix milliseconds. A ready response can include `readyAt`.
+An invalid ID list returns HTTP 400. A read failure returns HTTP 503 and
+leaves the portfolio's runtime state unknown. Each batch reads the catalog
+once and reads the shared session record at most once. Polling leaves host
+admission and idle deadlines untouched.
 
 Use the public project URL for navigation. Status and previews leave the
 host asleep. The
