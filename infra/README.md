@@ -168,6 +168,13 @@ session cookies, and application traffic. Both `/` and `/home` open
 through startup. Check that the application actually serves the configured
 path. An alias without a path map opens `/app` from its root.
 
+Links under `/app` on any visitor alias go to the same path and query on
+the canonical host. For example, `notes.<project_domain>/app/notes/today`
+opens that route directly when the app is ready. If the app is offline,
+a browser document navigation goes through the launcher first. The
+configured alias entry paths still select their own landing pages. The
+existing `/app` and `/app/{proxy+}` gateway routes handle these links.
+
 Rebuild the Lambda bundle and include the alias inputs alongside the current
 installation inputs in the reviewed plan. Expect Lambda code and environment
 updates and GET routes for the batch status API and any new entry paths.

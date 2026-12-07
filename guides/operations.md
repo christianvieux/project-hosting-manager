@@ -332,10 +332,21 @@ anonymous visitor launches are approved. A ready release opens directly.
 Opening a stopped demo in a visible browser submits a same-origin launch
 POST. **Start demo** remains available when the application can start.
 GET and HEAD requests, link previews that do not run a visible page,
-and status checks do not reserve the host. Returning to an expired
-application URL in the browser opens the launcher.
-After startup, PHM returns the visitor to the application path with its query
-parameters. A form submission requires a new action by the visitor.
+and status checks do not reserve the host. Link to `/` for a project's
+default landing page or to a specific `/app` route on its canonical or
+alias hostname. A browser document navigation to a sleeping, starting, or
+stopping app opens the launcher on its canonical host. The launcher URL
+keeps the path and query through refreshes and returns the visitor there
+after readiness. Query values may be percent-encoded. Route segments use
+letters, numbers, `.`, `_`, `~`, and `-`, with dot segments excluded.
+Redirect targets use paths up to 512 characters. URL fragments are outside
+the startup redirect contract.
+
+Subresource requests, programmatic fetches, and non-browser requests get
+an HTTP response from the canonical proxy. An offline app returns 503 for
+these requests. PHM validates the route format and the application handles
+route existence after readiness. A form submission requires a new action
+by the visitor.
 The launcher follows recorded startup stages and elapsed time, shares recent status and launch attempts
 across tabs on the same hostname, and opens the app on readiness. A full
 host keeps serving its active applications. Status checks and assets served

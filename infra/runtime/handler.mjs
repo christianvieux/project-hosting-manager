@@ -5,7 +5,7 @@ import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { createController, isLive, isSameActivation, recordReadyOrActivity } from './lease.mjs';
 import { activationIdentity, catalogKey, chooseRelease, leasedRelease, legacyProject, loadReleaseCatalog, managedOriginPort, projectLabel } from './releases.mjs';
 import { appPath, authorized, forward, json } from './routing.mjs';
-import { aliasEntry, createVisitor, launcherPath, projectFromHost, projectStatus, redirect } from './public.mjs';
+import { aliasEntry, createVisitor, projectFromHost, projectStatus, unavailableApplication } from './public.mjs';
 import { preferredVisitorLabels, projectLabelPattern as projectPattern, visitorUrl } from './visitor-settings.mjs';
 import { appStore, canReserve, createSharedController, defaultCapacity, projectLease, setMaintenance, shared } from './shared-host.mjs';
 
@@ -230,11 +230,14 @@ export async function proxy(event) {
   const scheduled = !event.requestContext && typeof event.readinessVersion === 'string';
   const project = scheduled ? undefined : projectHost(event);
   if (!scheduled && !project && event.requestContext?.domainName !== PROJECT_HOST) return json(404, { error: 'unknown project' });
-  if (project && event.rawPath === '/__phm/status') return json(404, { error: 'not found' });
   const status = !scheduled && event.rawPath === '/__phm/status' && event.requestContext.http.method === 'GET';
   const logs = !scheduled && event.rawPath === '/__phm/logs';
   if (logs && (!sharedEnabled || project || !authorized(event, PROJECT_HOST, ACTIVATE_HASH))) {
     return json(403, { code: 'ACTIVATION_DENIED', error: 'activation denied' });
+  }
+  if (project) {
+    if (!appPath(event.rawPath)) return json(404, { error: 'not found' });
+    if (aliases.has(project)) return aliasEntry(event, PHM_PROJECT_DOMAIN, aliases.get(project));
   }
   const logProject = logs ? event.headers?.['x-phm-project'] : undefined;
   if (logs && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(logProject ?? '')) {
@@ -254,14 +257,7 @@ export async function proxy(event) {
       if (!readOnly && event.headers?.origin !== 'https://' + event.requestContext.domainName) {
         return json(403, { error: 'same-origin request required' });
       }
-      if (result.state !== 'online') {
-        if (result.state === 'not_published') return json(404, result);
-        if (event.requestContext.http.method === 'GET' && appPath(event.rawPath)
-            && event.headers?.['sec-fetch-mode'] === 'navigate' && event.headers?.['sec-fetch-dest'] === 'document') {
-          return redirect(launcherPath(event.rawPath, event.rawQueryString));
-        }
-        return json(503, { ...result, launcher: '/' });
-      }
+      if (result.state !== 'online') return unavailableApplication(event, result);
     }
     if (scheduled && (!isLive(lease, Date.now()) || lease.version !== event.readinessVersion
         || lease.lastActivity !== undefined)) return;

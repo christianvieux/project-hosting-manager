@@ -88,7 +88,7 @@ resource "aws_lambda_function" "phm" {
       var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(coalesce(var.host_application_memory_mib, var.host_instance_type == "t3.small" ? 1408 : 640)) } : {},
       each.key == "control" || (each.key == "proxy" && var.enable_shared_host) ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
-      each.key == "control" && var.enable_public_projects && length(var.project_aliases) > 0 ? { PHM_PROJECT_ALIASES = jsonencode(var.project_aliases) } : {},
+      each.key != "sweep" && var.enable_public_projects && length(var.project_aliases) > 0 ? { PHM_PROJECT_ALIASES = jsonencode(var.project_aliases) } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
     each.key == "control" && var.enable_public_projects && var.project_status_origin != null ? { PHM_PORTFOLIO_ORIGIN = var.project_status_origin } : {})
   }

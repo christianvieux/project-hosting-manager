@@ -50,16 +50,25 @@ export function projectStatus(project: string, target: ManagedTarget | undefined
 function destination(value: string) {
   const path = value.split('?', 1)[0]!;
   return path.length <= 512 && appPath(path) && /^[!-~]+$/.test(value) && !value.includes('#')
-    ? value : '/app';
+    ? value : undefined;
 }
 
 function withQuery(path: string, query?: string) {
   return destination(query ? path + '?' + query : path);
 }
 
-export function launcherPath(path: string, query?: string) {
-  const target = withQuery(path, query);
+function launcherPath(target: string) {
   return target === '/app' ? '/' : '/?return=' + encodeURIComponent(target);
+}
+
+export function unavailableApplication(event: GatewayEvent, status: ReturnType<typeof projectStatus>) {
+  if (status.state === 'not_published') return json(404, status);
+  if (event.requestContext.http.method === 'GET' && event.headers?.['sec-fetch-mode'] === 'navigate'
+      && event.headers?.['sec-fetch-dest'] === 'document') {
+    const target = withQuery(event.rawPath, event.rawQueryString);
+    if (target) return redirect(launcherPath(target));
+  }
+  return json(503, { ...status, launcher: '/' });
 }
 
 export function createVisitor(page: string, readStatus: (project: string, target: ManagedTarget) => Promise<ReturnType<typeof projectStatus>>,
@@ -94,7 +103,7 @@ export function createVisitor(page: string, readStatus: (project: string, target
       const status = await readStatus(project, entry);
       if (path !== '/') return json(200, status);
       const requested = new URLSearchParams(event.rawQueryString).get('return');
-      const target = requested === null ? withQuery('/app', event.rawQueryString) : destination(requested);
+      const target = (requested === null ? withQuery('/app', event.rawQueryString) : destination(requested)) ?? '/app';
       if (status.state === 'online') return redirect(target);
       const name = (entry.displayName ?? projectLabel(project)).replaceAll('&', '&amp;');
       return { statusCode: 200, body: template.replaceAll('<!-- project -->', name)
@@ -114,10 +123,14 @@ export function createVisitor(page: string, readStatus: (project: string, target
 export const redirect = (location: string) => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' });
 
 export function aliasEntry(event: GatewayEvent, domain: string, alias: { project: string; paths?: Record<string, string> }) {
-  const path = alias.paths?.[event.rawPath] ?? (event.rawPath === '/' ? '/app' : undefined);
-  if (event.requestContext.http.method !== 'GET' || !path || !appPath(path) || !projectPattern.test(alias.project)) {
+  const { rawPath, rawQueryString, requestContext: { http: { method } } } = event;
+  const application = appPath(rawPath);
+  const path = application ? rawPath : alias.paths?.[rawPath] ?? (rawPath === '/' ? '/app' : undefined);
+  if (!(method === 'GET' || (application && method === 'HEAD')) || !path || !appPath(path) || !projectPattern.test(alias.project)) {
     return json(404, { error: 'not available' });
   }
-  // Start on the canonical origin so login cookies and application origin checks keep working.
-  return redirect('https://' + alias.project + '.' + domain + launcherPath(path, event.rawQueryString));
+  const target = withQuery(path, rawQueryString);
+  if (application && !target) return json(404, { error: 'not available' });
+  // The canonical origin owns cookies and decides whether a request needs the launcher.
+  return redirect('https://' + alias.project + '.' + domain + (application ? target : launcherPath(target ?? '/app')));
 }
