@@ -332,10 +332,21 @@ anonymous visitor launches are approved. A ready release opens directly.
 Opening a stopped demo in a visible browser submits a same-origin launch
 POST. **Start demo** remains available when the application can start.
 GET and HEAD requests, link previews that do not run a visible page,
-and status checks do not reserve the host. Returning to an expired
-application URL in the browser opens the launcher.
-After startup, PHM returns the visitor to the application path. Query
-parameters and form submissions are excluded from this recovery flow.
+and status checks do not reserve the host. Link to `/` for a project's
+default landing page or to a specific `/app` route on its canonical or
+alias hostname. A browser document navigation to a sleeping, starting, or
+stopping app opens the launcher on its canonical host. The launcher URL
+keeps the path and query through refreshes and returns the visitor there
+after readiness. Query values may be percent-encoded. Route segments use
+letters, numbers, `.`, `_`, `~`, and `-`, with dot segments excluded.
+Redirect targets use paths up to 512 characters. URL fragments are outside
+the startup redirect contract.
+
+Subresource requests, programmatic fetches, and non-browser requests get
+an HTTP response from the canonical proxy. An offline app returns 503 for
+these requests. PHM validates the route format and the application handles
+route existence after readiness. A form submission requires a new action
+by the visitor.
 The launcher follows recorded startup stages and elapsed time, shares recent status and launch attempts
 across tabs on the same hostname, and opens the app on readiness. A full
 host keeps serving its active applications. Status checks and assets served
@@ -356,13 +367,44 @@ policy, and host-only scope. Verify the route and cookies over HTTPS.
 ### Portfolio integration
 
 A portfolio can read `GET /__phm/projects/<id>` from the configured launcher
-using the installation's configured status origin. Use the public project
-URL for navigation. Status and previews leave the host asleep. The
-project's visible launcher submits a same-origin POST when startup is
-available. For future prewarming, use an explicitly enabled application
-and a short-lived, single-use admission grant from a trusted portfolio
-backend. Such an endpoint would need its own throttle, existing capacity
-and maintenance checks, and a budget for speculative starts.
+over HTTPS. For several cards, send one
+`GET /__phm/projects?ids=notes-app,library` with 1 to 20 distinct catalog IDs.
+Keep those IDs in the portfolio's project data even when the public hostnames
+use aliases. The response preserves the requested order.
+The response is `{"projects":[{"project":"notes-app","state":"sleeping","url":"https://notes.projects.example.com/"},{"project":"library","state":"not_published"}]}`.
+Each entry uses the same state and optional fields as the single-project
+response, including the preferred visitor `url` for a public release.
+
+Set Terraform's `project_status_origin` to the exact HTTPS origin of the
+portfolio and enable public projects. The launcher sends
+`Access-Control-Allow-Origin` for that origin and `Vary: Origin`. Use a plain
+GET with `credentials: 'omit'` and no custom headers. A preview on a different
+origin needs a configuration that allows its origin to read the response.
+
+| State | Meaning |
+| --- | --- |
+| `online` | The matching release passed readiness and has a live session. |
+| `sleeping` | The published project can be launched. |
+| `starting` | Startup is in progress. The response can include `stage`, `startedAt`, and `asOf`. |
+| `stopping` | The application session or shared host is shutting down. |
+| `busy` | A different release or application holds the matching runtime slot. |
+| `capacity` | The shared host cannot reserve resources for this project. |
+| `maintenance` | The operator has paused new activations. |
+| `unavailable` | The application failed or timed out. `reason` can be `startup_failed` or `startup_timeout`, and `releasing` can report pending cleanup. |
+| `not_published` | The ID has no public release. |
+
+Timestamps are Unix milliseconds. A ready response can include `readyAt`.
+An invalid ID list returns HTTP 400. A read failure returns HTTP 503 and
+leaves the portfolio's runtime state unknown. Each batch reads the catalog
+once and reads the shared session record at most once. Polling leaves host
+admission and idle deadlines untouched.
+
+Use the public project URL for navigation. Status and previews leave the
+host asleep. The project's visible launcher submits a same-origin POST when
+startup is available. For future prewarming, use an explicitly enabled
+application and a short-lived, single-use admission grant from a trusted
+portfolio backend. Such an endpoint would need its own throttle, existing
+capacity and maintenance checks, and a budget for speculative starts.
 
 ## Preserve application data
 

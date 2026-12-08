@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createController, isLive, managedStartupUpdate, startupStages, type Lease, type LeaseStore } from './runtime/lease.ts';
-import { createVisitor, projectStatus, redirect } from './runtime/public.ts';
+import { createVisitor, projectStatus, unavailableApplication } from './runtime/public.ts';
 import { loadReleaseCatalog } from './runtime/releases.ts';
-import { json, type GatewayEvent } from './runtime/routing.ts';
+import { appPath, json, type GatewayEvent } from './runtime/routing.ts';
 import { acknowledgeCleanup, appStore, createSharedController, defaultCapacity, projectLease, sessions,
   type HostRow, type HostStore } from './runtime/shared-host.ts';
 
@@ -68,12 +68,14 @@ async function simulate(project: string, activation: Lease) {
 
 const responseFor = (status: () => ReturnType<typeof projectStatus>, visitor: ReturnType<typeof createVisitor>, project: string) =>
   async (event: GatewayEvent) => {
-    if (event.rawPath === '/app' && event.requestContext.http.method === 'GET') {
-      return status().state === 'online' ? {
+    if (appPath(event.rawPath) && event.requestContext.http.method === 'GET') {
+      const current = status();
+      if (current.state !== 'online') return unavailableApplication(event, current);
+      return {
         statusCode: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
         body: '<!doctype html><meta charset="utf-8"><title>PHM preview application</title>'
           + '<h1>Preview application is ready</h1><p>Project: ' + project + '</p>',
-      } : redirect('/');
+      };
     }
     return visitor(event, project);
   };
@@ -153,11 +155,15 @@ createServer(async (request, response) => {
   const domainName = request.headers.host ?? '';
   const visit = apps.get(domainName);
   const method = request.method ?? '';
-  const rawPath = request.url?.split('?', 1)[0] ?? '';
+  const url = request.url ?? '';
+  const rawPath = url.split('?', 1)[0]!;
+  const rawQueryString = url.length > rawPath.length ? url.slice(rawPath.length + 1) : undefined;
   const result = visit ? await visit({
-    requestContext: { domainName, http: { method } }, rawPath,
+    requestContext: { domainName, http: { method } }, rawPath, rawQueryString,
     headers: { origin: request.headers.origin, 'sec-fetch-site': String(request.headers['sec-fetch-site'] ?? ''),
-      'x-phm-launch': String(request.headers['x-phm-launch'] ?? '') },
+      'x-phm-launch': String(request.headers['x-phm-launch'] ?? ''),
+      'sec-fetch-mode': String(request.headers['sec-fetch-mode'] ?? ''),
+      'sec-fetch-dest': String(request.headers['sec-fetch-dest'] ?? '') },
   }) : json(404, { error: 'Use a local preview address.' });
   response.writeHead(result.statusCode, result.headers).end(result.body);
 }).listen(port, address, () => {

@@ -1,5 +1,8 @@
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { dataDirectory } from './paths.ts';
+import { preferredVisitorLabels, visitorUrl } from './visitor-settings.ts';
 import { awsEnvironment } from './artifacts.ts';
 import { CommandError, OperationError, runCommand } from './command.ts';
 import { idPattern, shaPattern } from './catalog.ts';
@@ -114,9 +117,20 @@ export function production(settings: ProductionSettings, trustedLauncher: string
   }
   const catalogEntries = async () => {
     const { item } = await readRuntimeRow(catalogKey, invoke);
-    return [...loadReleaseCatalog(item?.catalog.S, true)].map(([id, target]) => ({
+    const entries = loadReleaseCatalog(item?.catalog.S, true);
+    let labels = new Map<string, string>();
+    if (settings.projectDomain && [...entries.values()].some(entry => entry.public)) {
+      // The Console and Terraform use the same installation input without another cloud request.
+      const file = join(dataDirectory(), 'public-projects.tfvars.json');
+      const config = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '{}';
+        throw error;
+      });
+      labels = preferredVisitorLabels(JSON.parse(config).project_aliases ?? {});
+    }
+    return [...entries].map(([id, target]) => ({
       ...target.release, id, displayName: target.displayName, public: target.public === true,
-      url: target.public && settings.projectDomain ? `https://${id}.${settings.projectDomain}/` : undefined,
+      url: target.public ? visitorUrl(id, settings.projectDomain, labels) : undefined,
     }));
   };
   async function catalogAccess() {

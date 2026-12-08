@@ -316,6 +316,7 @@ test('production status scopes reads and reports gateway throttling', async t =>
   const home = await mkdtemp(join(tmpdir(), 'phm-console-production-test-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const environment = {
+    PHM_HOME: home,
     PHM_LEASE_TABLE: 'mock-lease',
     PHM_ACTIVATION_TOKEN_FILE: join(home, 'activation-token'),
   };
@@ -331,6 +332,7 @@ test('production status scopes reads and reports gateway throttling', async t =>
   await writeFile(environment.PHM_ACTIVATION_TOKEN_FILE, token, { mode: 0o600 });
   const calls: string[] = [];
   let catalogDenied = false;
+  let catalog: unknown;
   async function mockAws(args: string[]) {
     assert.deepEqual(args.slice(-2), ['--profile', 'fixture-profile']);
     calls.push(args[0] + ' ' + args[1]);
@@ -341,7 +343,7 @@ test('production status scopes reads and reports gateway throttling', async t =>
     assert.ok(args.includes('--consistent-read'));
     assert.ok(['host', 'catalog'].includes(key));
     if (catalogDenied && key === 'catalog') throw new OperationError(403, 'Catalog access denied.');
-    return {};
+    return key === 'catalog' && catalog ? { Item: { catalog: { S: JSON.stringify(catalog) } } } : {};
   }
   const mockLauncher: typeof fetch = async (url, options) => {
     assert.equal(url, 'https://demo.example.com/__phm/start');
@@ -364,6 +366,14 @@ test('production status scopes reads and reports gateway throttling', async t =>
   assert.deepEqual(calls.sort(), ['dynamodb get-item', 'dynamodb get-item', 'ec2 describe-instances', 'sts get-caller-identity']);
   assert.doesNotMatch(JSON.stringify(status), /123456789012|mock-role/);
   await assert.rejects(client.control('start', 'fixture'), /launcher is throttling/);
+
+  catalog = { fixture: { public: true, cookies: [], archiveSha256: 'a'.repeat(64), contractSha256: 'b'.repeat(64),
+    idleTimeoutMinutes: 10, maxRuntimeMinutes: 20 } };
+  assert.equal((await client.catalogAccess())[0]?.url, 'https://fixture.projects.example.com/');
+  await writeFile(join(home, 'public-projects.tfvars.json'), JSON.stringify({
+    project_aliases: { notes: { project: 'fixture', preferred: true } },
+  }));
+  assert.equal((await client.catalogAccess())[0]?.url, 'https://notes.projects.example.com/');
 
   catalogDenied = true;
   await chmod(environment.PHM_ACTIVATION_TOKEN_FILE, 0o644);

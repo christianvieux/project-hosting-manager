@@ -88,6 +88,7 @@ resource "aws_lambda_function" "phm" {
       var.enable_shared_host ? { PHM_SHARED_HOST = "1", PHM_HOST_MEMORY_MIB = tostring(coalesce(var.host_application_memory_mib, var.host_instance_type == "t3.small" ? 1408 : 640)) } : {},
       each.key == "control" || (each.key == "proxy" && var.enable_shared_host) ? { ACTIVATE_HASH = var.activation_hash } : {},
       (each.key == "control" && var.enable_managed_catalog) || (each.key == "proxy" && var.enable_public_projects) ? { PHM_MANAGED_CATALOG = "1" } : {},
+      each.key != "sweep" && var.enable_public_projects && length(var.project_aliases) > 0 ? { PHM_PROJECT_ALIASES = jsonencode(var.project_aliases) } : {},
       each.key != "sweep" && var.enable_public_projects ? { PHM_PROJECT_DOMAIN = local.projects_domain } : {},
     each.key == "control" && var.enable_public_projects && var.project_status_origin != null ? { PHM_PORTFOLIO_ORIGIN = var.project_status_origin } : {})
   }
@@ -209,7 +210,11 @@ locals {
     "POST /__phm/launch"                             = "control"
     "GET /__phm/project"                             = "control"
     "GET /favicon.ico"                               = "control"
+    "GET /__phm/projects"                            = "control"
     "GET /__phm/projects/{id}"                       = "control"
+    } : {}, var.enable_public_projects ? {
+    for path in toset(flatten([for alias in values(var.project_aliases) : keys(alias.paths)])) :
+    "GET ${path}" => "control" if path != "/"
   } : {})
 }
 
@@ -284,6 +289,35 @@ variable "project_domain" {
   validation {
     condition     = var.project_domain == null || can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.project_domain))
     error_message = "Supply a lowercase DNS hostname without the wildcard prefix."
+  }
+}
+
+variable "project_aliases" {
+  description = "Additional visitor labels under project_domain and optional legacy paths served under /app."
+  type = map(object({
+    project   = string
+    paths     = optional(map(string), {})
+    preferred = optional(bool, false)
+  }))
+  default = {}
+  validation {
+    condition = length(distinct([for alias in values(var.project_aliases) : alias.project if alias.preferred])) == length([
+      for alias in values(var.project_aliases) : alias.project if alias.preferred
+    ])
+    error_message = "Choose at most one preferred hostname per project."
+  }
+  validation {
+    condition = alltrue([for label, alias in var.project_aliases :
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label)) &&
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", alias.project)) &&
+      !contains(keys(var.project_aliases), alias.project) &&
+      alltrue([for path, target in alias.paths :
+        (path == "/" || can(regex("^(/[A-Za-z0-9_-][A-Za-z0-9._~-]*)+$", path))) &&
+        can(regex("^/app(/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*/?$", target)) && length(target) <= 512 &&
+        !contains(["app", "__phm", "favicon.ico"], try(split("/", path)[1], "")) && length(path) <= 508
+      ])
+    ])
+    error_message = "Use distinct DNS labels for aliases and canonical projects, with simple absolute entry paths outside reserved routes."
   }
 }
 

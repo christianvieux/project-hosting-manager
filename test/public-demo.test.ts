@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { createVisitor, projectFromHost, projectStatus } from '../infra/runtime/public.ts';
 import { loadReleaseCatalog } from '../infra/runtime/releases.ts';
 import { createController, isLive, managedStartupUpdate, type Lease } from '../infra/runtime/lease.ts';
@@ -113,4 +115,89 @@ test('visitor reports the current stage and holds retry until the failed lease i
     { project: 'demo', state: 'starting', stage: 'artifact' });
   assert.deepEqual(projectStatus('demo', entry, { ...lease, progress: 'failed' }, false),
     { project: 'demo', state: 'unavailable', reason: 'startup_failed', releasing: true });
+});
+
+function visitorScript(initial: { state: string; stage?: string; reason?: string; destination?: string },
+  reply: (url: string) => Promise<{ status: number; ok: boolean; json(): Promise<unknown> }>) {
+  const html = readFileSync(new URL('../infra/runtime/visitor.html', import.meta.url), 'utf8');
+  const script = html.match(/<script>([\s\S]+)<\/script>/)![1];
+  const label = { textContent: '' };
+  const status = { textContent: '' };
+  let start!: () => Promise<void>;
+  const launch = { hidden: true, disabled: false, dataset: { starting: '' }, querySelector: () => label,
+    addEventListener: (_event: string, listener: typeof start) => { start = listener; } };
+  const nodes: Record<string, unknown> = { '#launch': launch, '#status': status,
+    '#initial': { textContent: JSON.stringify(initial) }, '#check': { addEventListener() {} }, '#progress': {}, '#elapsed': {} };
+  const stages = ['compute', 'contract', 'artifact', 'image', 'configuration', 'startup', 'readiness'].map(step => ({
+    dataset: { step }, querySelector: () => ({}), setAttribute() {}, removeAttribute() {},
+  }));
+  const storage = new Map<string, string>();
+  const requests: string[] = [];
+  const destinations: string[] = [];
+  let now = 10_000;
+  let timer: (() => Promise<void>) | undefined;
+  runInNewContext(script, {
+    document: { visibilityState: 'visible', querySelector: (selector: string) => nodes[selector],
+      querySelectorAll: () => stages, addEventListener() {} },
+    window: { addEventListener() {} }, navigator: {}, Date: { now: () => now }, AbortSignal, performance,
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: storage.set.bind(storage) },
+    location: { replace: (path: string) => destinations.push(path) },
+    fetch: (url: string) => { requests.push(url); return reply(url); },
+    setTimeout: (callback: typeof timer) => { timer = callback; }, clearTimeout: () => { timer = undefined; }, setInterval() {},
+  });
+  return { launch, label, status, start, requests, destinations, async poll(after = 3500) {
+    now += after;
+    assert.ok(timer);
+    await timer();
+  } };
+}
+
+const response = (status: number, state: string, reason?: string) => ({ status, ok: status < 300,
+  json: async () => ({ state, stage: 'compute', reason }) });
+
+test('the visitor shows startup immediately, ignores duplicate requests, and opens the original destination', async () => {
+  const submitted = Promise.withResolvers<ReturnType<typeof response>>();
+  const destination = '/app/notes/nested?tag=one&tag=two';
+  const page = visitorScript({ state: 'sleeping', destination }, url =>
+    url === '/__phm/launch' ? submitted.promise : Promise.resolve(response(200, 'online')));
+  assert.equal(page.launch.hidden, false);
+  assert.equal(page.launch.disabled, true);
+  assert.equal(page.launch.dataset.starting, 'true');
+  await page.start();
+  assert.deepEqual(page.requests, ['/__phm/launch']);
+  submitted.resolve(response(202, 'starting'));
+  await setImmediate();
+  assert.equal(page.launch.disabled, true);
+  assert.equal(page.launch.dataset.starting, 'true');
+  await page.poll();
+  assert.deepEqual(page.destinations, [destination]);
+});
+
+test('reloading during startup keeps progress and allows a retry only after a failed launch', async () => {
+  const page = visitorScript({ state: 'starting', stage: 'configuration' }, async url =>
+    url === '/__phm/launch' ? response(202, 'starting') : response(200, 'unavailable', 'startup_failed'));
+  assert.equal(page.launch.disabled, true);
+  assert.equal(page.launch.dataset.starting, 'true');
+  assert.match(page.status.textContent, /Preparing application settings/);
+  assert.deepEqual(page.requests, []);
+  await page.poll();
+  assert.equal(page.label.textContent, 'Retry startup');
+  assert.equal(page.launch.disabled, false);
+  assert.equal(page.launch.dataset.starting, 'false');
+  await page.start();
+  assert.equal(page.launch.disabled, true);
+  assert.equal(page.launch.dataset.starting, 'true');
+  assert.deepEqual(page.requests, ['/__phm/project', '/__phm/launch']);
+});
+
+test('a throttled launch stops the indicator and checks availability without retrying automatically', async () => {
+  const page = visitorScript({ state: 'sleeping' }, async url =>
+    url === '/__phm/launch' ? response(429, 'sleeping') : response(200, 'sleeping'));
+  await setImmediate();
+  assert.equal(page.launch.dataset.starting, 'false');
+  assert.match(page.status.textContent, /temporarily limited/);
+  await page.poll(18_001);
+  assert.equal(page.label.textContent, 'Start demo');
+  assert.equal(page.launch.disabled, false);
+  assert.deepEqual(page.requests, ['/__phm/launch', '/__phm/project']);
 });
